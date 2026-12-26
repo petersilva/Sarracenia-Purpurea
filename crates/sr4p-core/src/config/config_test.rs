@@ -477,6 +477,84 @@ fn test_component_default_does_not_leak_across_components() {
 }
 
 #[test]
+fn grouped_config_loads_global_component_and_group_default_layers() {
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let group_component_dir = dir.path().join("hpc_mirroring/post");
+    std::fs::create_dir_all(&group_component_dir).unwrap();
+    std::fs::create_dir_all(dir.path().join("post")).unwrap();
+
+    std::fs::write(
+        dir.path().join("default.conf"),
+        "declare env ORDER=global_conf\ndeclare env GLOBAL_CONF=loaded\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("default.inc"),
+        "declare env ORDER=global_inc\ndeclare env GLOBAL_INC=loaded\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("post/default.inc"),
+        "declare env ORDER=component\ndeclare env COMPONENT=loaded\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("hpc_mirroring/default.inc"),
+        "declare env ORDER=group\ndeclare env GROUP=loaded\n",
+    )
+    .unwrap();
+    std::fs::write(
+        group_component_dir.join("default.inc"),
+        "declare env ORDER=group_component\ndeclare env GROUP_COMPONENT=loaded\n",
+    )
+    .unwrap();
+    let config_file = group_component_dir.join("tt.conf");
+    std::fs::write(&config_file, "declare env ORDER=config\n").unwrap();
+
+    let mut config = Config::new_restricted(dir.path().to_path_buf());
+    config.apply_component_defaults("post");
+    config.load(config_file.to_str().unwrap()).unwrap();
+
+    for layer in ["GLOBAL_CONF", "GLOBAL_INC", "COMPONENT", "GROUP", "GROUP_COMPONENT"] {
+        assert_eq!(
+            config.declared_env.get(layer).map(String::as_str),
+            Some("loaded"),
+            "missing defaults from layer {layer}"
+        );
+    }
+    assert_eq!(
+        config.declared_env.get("ORDER").map(String::as_str),
+        Some("config"),
+        "the config itself must override every defaults layer"
+    );
+}
+
+#[test]
+fn nested_group_defaults_apply_outer_to_inner_with_component_overrides() {
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let files = [
+        ("hpc_mirroring/default.inc", "declare env ORDER=outer\n"),
+        ("hpc_mirroring/post/default.inc", "declare env ORDER=outer_component\n"),
+        ("hpc_mirroring/small/default.inc", "declare env ORDER=inner\n"),
+        ("hpc_mirroring/small/post/default.inc", "declare env ORDER=inner_component\n"),
+    ];
+    for (relative, content) in files {
+        let path = dir.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    let mut config = Config::default();
+    config.load_group_defaults_in(dir.path(), "hpc_mirroring/small", "post");
+
+    assert_eq!(config.declared_env.get("ORDER").map(String::as_str), Some("inner_component"));
+}
+
+#[test]
 fn test_poll_component_default_sets_file_age_max() {
     use tempfile::tempdir;
 

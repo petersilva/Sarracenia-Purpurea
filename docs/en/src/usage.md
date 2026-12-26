@@ -77,6 +77,14 @@ sr4p status hpc_mirroring/small
 sr4p stop hpc_mirroring/small
 ```
 
+Named groups inherit defaults in layers. For a config at
+`~/.config/sr4p/hpc_mirroring/post/tt.conf`, sr4p reads the global defaults,
+`post/default.inc`, `hpc_mirroring/default.inc`,
+`hpc_mirroring/post/default.inc`, and then `tt.conf`, in that order. Nested
+groups add the same pair of `default.inc` layers at each level, outermost
+first. The legacy root-level `default.conf` is still read for compatibility;
+`default.inc` takes precedence over it.
+
 The status table keeps its existing columns and separates groups with headings.
 Per-flow cache/state files are also stored under the group path. Python `sr3`
 continues to use the default group; named groups are an `sr4p` extension.

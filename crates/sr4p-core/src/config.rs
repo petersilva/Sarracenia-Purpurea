@@ -617,8 +617,8 @@ impl Config {
     ///
     /// `default.inc` is the preferred spelling -- it matches the `<component>/default.inc`
     /// include convention, and Python's documented `default.inc` -- but `default.conf` is
-    /// what sr3 historically used, so both are read. `.inc` is read last and therefore wins
-    /// where the two overlap.
+    /// what sr3 historically used, so both are read at the global level. `.inc` is read last
+    /// and therefore wins where the two overlap. Group defaults use `default.inc`.
     fn load_global_defaults_in(&mut self, config_dir: &std::path::Path) {
         for g in ["admin.conf", "default.conf", "default.inc"] {
             let path = config_dir.join(g);
@@ -640,11 +640,22 @@ impl Config {
             self.apply_component_defaults(&comp);
         }
         let path = self.resolve_config_path(input_path)?;
-        self.group_path = if let Some(root) = &self.restricted_include_root {
+        let group_path = if let Some(root) = &self.restricted_include_root {
             detect_group_path_in(root, path.to_str().unwrap_or(input_path))
         } else {
             detect_group_path(path.to_str().unwrap_or(input_path))
         };
+        let group_changed = self.group_path != group_path;
+        self.group_path = group_path;
+        if group_changed && !self.group_path.is_empty() {
+            let config_dir = self
+                .restricted_include_root
+                .clone()
+                .unwrap_or_else(paths::get_user_config_dir);
+            let group_path = self.group_path.clone();
+            let component = self.component.clone();
+            self.load_group_defaults_in(&config_dir, &group_path, &component);
+        }
         let content = std::fs::read_to_string(&path).map_err(|_| ConfigError::FileNotFound(path.display().to_string()))?;
 
         // `statehost` selects the state directory, so it must be known before loading
@@ -798,6 +809,32 @@ impl Config {
                     default_inc_path.display(),
                     e
                 );
+            }
+        }
+    }
+
+    /// Read group defaults from the outermost grouping inward. Each group's general defaults
+    /// are followed by its component-specific defaults, so more-specific layers override
+    /// broader ones:
+    /// `<group>/default.inc`, `<group>/<component>/default.inc`, then the next nested group.
+    fn load_group_defaults_in(&mut self, config_dir: &Path, group_path: &str, component: &str) {
+        let segments: Vec<_> = Path::new(group_path)
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let mut group_dir = config_dir.to_path_buf();
+
+        for segment in segments {
+            group_dir.push(segment);
+            for default_path in [group_dir.join("default.inc"), group_dir.join(component).join("default.inc")] {
+                if default_path.exists() {
+                    if let Err(e) = self.read_file(default_path.to_str().unwrap()) {
+                        log::warn!("Failed to load group default config {}: {}", default_path.display(), e);
+                    }
+                }
             }
         }
     }
