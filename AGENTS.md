@@ -86,11 +86,12 @@ authorizes runtime behavior changes.
 wrapper in `src/flow/flowcb/pywrapper.rs`. Native plugins are compiled in and have **no search
 path** — there is nothing on disk for them to be found in.
 
-The wrapper searches two roots, highest priority first:
+The wrapper searches roots in this order, highest priority first:
 
-1. `<config dir>/plugins` — user and flow-test drop-ins. Inserted at `sys.path[0]`, matching
-   Python's `sys.path.insert(0, get_user_config_dir() + "/plugins")`.
-2. each entry of **`$SR4P_PYTHON_PLUGINS_DIR`** — `:`-separated directories that *contain* a
+1. `<config dir>/<group path>/plugins`, from the deepest group back through its parents.
+   This lets a nested group override a broader group plugin.
+2. `<config dir>/plugins` — user-wide and flow-test drop-ins.
+3. each entry of **`$SR4P_PYTHON_PLUGINS_DIR`** — `:`-separated directories that *contain* a
    `sarracenia` package, e.g. a checkout of the Python sr3 tree on the branch you want to run.
    Point it at the checkout root (`~/Sarracenia/sr3`), not at `.../sarracenia`.
 

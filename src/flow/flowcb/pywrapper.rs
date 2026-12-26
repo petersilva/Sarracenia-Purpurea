@@ -93,28 +93,47 @@ fn expand_home(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
+/// Group plugin directories, from the deepest group out to the top-level group.
+fn group_plugin_roots(config_dir: &std::path::Path, group_path: &str) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let segments: Vec<&str> = group_path
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != "." && *segment != "..")
+        .collect();
+    for depth in (1..=segments.len()).rev() {
+        let mut path = config_dir.to_path_buf();
+        for segment in &segments[..depth] {
+            path.push(segment);
+        }
+        path.push("plugins");
+        if path.is_dir() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
 /// The directories Python plugins are imported from, highest priority first.
 ///
-///  1. `<config dir>/plugins` -- user and flow-test drop-ins.  This mirrors
-///     what Python itself does in `sarracenia/config/__init__.py`, which runs
-///     `sys.path.insert(0, get_user_config_dir() + "/plugins")`.
-///  2. each entry of `$SR4P_PYTHON_PLUGINS_DIR`, a list separated by
-///     `PATH_LIST_SEPARATOR` (`:` on unix) of directories that
-///     *contain* a `sarracenia` package -- typically a `git clone` of the
-///     Python sr3 tree, checked out on the branch whose flowcb plugins should
-///     run.  Entries are inserted ahead of site-packages, so a checkout wins
-///     over an installed `sarracenia`.
+///  1. `<config dir>/<group path>/plugins`, from the deepest group outwards.
+///  2. `<config dir>/plugins` -- user and flow-test drop-ins. This mirrors
+///     what Python itself does in `sarracenia/config/__init__.py`.
+///  3. each entry of `$SR4P_PYTHON_PLUGINS_DIR`, a list separated by
+///     `PATH_LIST_SEPARATOR` (`:` on unix) of directories that *contain* a
+///     `sarracenia` package -- typically a Python sr3 checkout.
 ///
-/// Deliberately not searched: the current working directory, and any path
-/// baked in at build time.  `SR4P_PYTHON_PLUGINS_DIR` names the Python
-/// plugins only; native Rust plugins are compiled in (`flowcb::get_plugin`)
-/// and have no search path at all.
-fn python_plugin_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
+/// Entries are inserted ahead of site-packages. Deliberately not searched:
+/// the current working directory, and any path baked in at build time. Native
+/// Rust plugins are compiled in and have no search path.
+fn python_plugin_roots(config: &Config) -> Vec<PathBuf> {
+    let config_dir = crate::config::paths::get_user_config_dir();
+    let mut roots = group_plugin_roots(&config_dir, &config.group_path);
 
-    let user_dir = crate::config::paths::get_user_config_dir().join("plugins");
+    let user_dir = config_dir.join("plugins");
     if user_dir.is_dir() {
-        roots.push(user_dir);
+        if !roots.contains(&user_dir) {
+            roots.push(user_dir);
+        }
     }
 
     match std::env::var("SR4P_PYTHON_PLUGINS_DIR") {
@@ -192,13 +211,13 @@ def _sr4p_seed(root):
     return seeded, skipped
 "#;
 
-/// Put `python_plugin_roots()` on `sys.path` and seed any partial overlays.
+/// Put the config-specific Python plugin roots on `sys.path` and seed any partial overlays.
 /// Idempotent: repeated calls (one per plugin) add nothing twice.
 ///
 /// Returns the roots actually installed, highest priority first, so a load
 /// failure can show the user where the search happened.
-fn ensure_plugin_path(py: Python) -> PyResult<Vec<PathBuf>> {
-    let roots = python_plugin_roots();
+fn ensure_plugin_path(py: Python, config: &Config) -> PyResult<Vec<PathBuf>> {
+    let roots = python_plugin_roots(config);
 
     let sys = py.import("sys")?;
     let path = sys.getattr("path")?;
@@ -309,7 +328,7 @@ impl PyWrapperPlugin {
         // tried and also failed.
         let mut attempts: Vec<String> = Vec::new();
         let instance = Python::with_gil(|py| -> PyResult<PyObject> {
-            search_roots = ensure_plugin_path(py)?;
+            search_roots = ensure_plugin_path(py, _config)?;
 
             crate::debug!("Loading Python plugin module '{}', class '{}'", module_name, class_name);
 
@@ -829,7 +848,7 @@ mod tests {
             ),
         );
 
-        let roots = python_plugin_roots();
+        let roots = python_plugin_roots(&Config::new());
 
         match saved {
             Ok(v) => std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", v),
@@ -840,6 +859,21 @@ mod tests {
         // assert on; ours must follow it, in order, with the missing one dropped.
         let ours: Vec<&PathBuf> = roots.iter().filter(|r| r.starts_with(dir.path())).collect();
         assert_eq!(ours, vec![&a, &b]);
+    }
+
+    #[test]
+    fn group_plugin_roots_prefer_deep_groups_then_parent_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_root = dir.path();
+        let parent_plugins = config_root.join("hpc_mirroring/plugins");
+        let nested_plugins = config_root.join("hpc_mirroring/small/plugins");
+        std::fs::create_dir_all(&parent_plugins).unwrap();
+        std::fs::create_dir_all(&nested_plugins).unwrap();
+
+        assert_eq!(
+            group_plugin_roots(config_root, "hpc_mirroring/small"),
+            vec![nested_plugins, parent_plugins]
+        );
     }
 
     #[test]
@@ -905,7 +939,7 @@ mod tests {
             let path = py.import("sys").unwrap().getattr("path").unwrap();
             path.call_method1("insert", (0usize, site_str.clone())).unwrap();
 
-            ensure_plugin_path(py).unwrap();
+            ensure_plugin_path(py, &Config::new()).unwrap();
 
             path.call_method0("__iter__")
                 .unwrap()
@@ -953,7 +987,7 @@ mod tests {
         let saved = std::env::var("SR4P_PYTHON_PLUGINS_DIR");
         std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", dir.path().to_string_lossy().to_string());
 
-        let roots = Python::with_gil(|py| ensure_plugin_path(py).unwrap());
+        let roots = Python::with_gil(|py| ensure_plugin_path(py, &Config::new()).unwrap());
 
         match saved {
             Ok(v) => std::env::set_var("SR4P_PYTHON_PLUGINS_DIR", v),

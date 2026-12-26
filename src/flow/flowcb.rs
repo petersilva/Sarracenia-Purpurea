@@ -26,8 +26,8 @@ use tokio::sync::Mutex;
 ///
 /// Native Rust plugins are matched first and have no search path: they are
 /// compiled in, so there is nothing to look for.  Anything else is handed to
-/// the Python wrapper, which does have a search path (`$SR4P_PYTHON_PLUGINS_DIR`
-/// and `<config dir>/plugins`).
+/// the Python wrapper, which searches group-scoped and user-wide plugin
+/// directories followed by `$SR4P_PYTHON_PLUGINS_DIR`.
 ///
 /// A name that resolves to nothing is an error, not a missing optional extra:
 /// Python's `loadCallbacks` logs `critical` and refuses to start the flow, and
