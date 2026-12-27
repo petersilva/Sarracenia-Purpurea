@@ -320,6 +320,10 @@ pub struct Config {
     pub exchange: String,
     pub exchange_suffix: Option<String>,
     pub exchange_split: u32,
+    #[serde(skip)]
+    exchange_split_configured: bool,
+    #[serde(skip)]
+    subscription_bindings_seen: bool,
     pub no: Option<u32>,
     /// Daemon instance number, as passed to `sr4p run-instance`.
     /// Distinguishes the per-instance retry queues; `None` for ad-hoc/interactive runs.
@@ -363,6 +367,8 @@ pub struct Config {
     pub message_debug_dump: bool,
     pub mirror: bool,
     pub instances: u32,
+    #[serde(skip)]
+    instances_configured: bool,
     pub housekeeping: std::time::Duration,
     pub expire: Option<std::time::Duration>,
     pub message_count_max: u32,
@@ -478,6 +484,8 @@ impl Default for Config {
             exchange: "xpublic".to_string(),
             exchange_suffix: None,
             exchange_split: 1,
+            exchange_split_configured: false,
+            subscription_bindings_seen: false,
             no: None,
             instance: None,
             report_exchange: None,
@@ -508,6 +516,7 @@ impl Default for Config {
             do_download: None,
             mirror: true, // Default for most components in SR3
             instances: 1,
+            instances_configured: false,
             housekeeping: std::time::Duration::from_secs(300),
             message_count_max: 0,
             message_rate_max: 0.0,
@@ -1083,7 +1092,38 @@ impl Config {
                 }
                 "exchangeSplit" | "exchange_split" => {
                     if let Some(ref val) = v {
-                        self.exchange_split = parse_count(val);
+                        if self.instances_configured {
+                            return Err(ConfigError::ParseContext {
+                                file: filename.to_string(),
+                                line: line_no,
+                                message:
+                                    "instances and exchangeSplit cannot both be declared; exchangeSplit sets the shard count"
+                                        .to_string(),
+                            });
+                        }
+                        if self.subscription_bindings_seen {
+                            return Err(ConfigError::ParseContext {
+                                file: filename.to_string(),
+                                line: line_no,
+                                message: "exchangeSplit must be declared before subscription bindings (including bindings from included files)"
+                                    .to_string(),
+                            });
+                        }
+                        let split = parse_count(val);
+                        if split == 0 {
+                            return Err(ConfigError::ParseContext {
+                                file: filename.to_string(),
+                                line: line_no,
+                                message: "exchangeSplit must be at least 1".to_string(),
+                            });
+                        }
+                        // Persisted subscriptions may reflect an earlier unsharded
+                        // configuration (or another shard). Rebuild this shard's
+                        // bindings from the current config instead of retaining them.
+                        self.subscriptions.clear();
+                        self.exchange_split = split;
+                        self.instances = split;
+                        self.exchange_split_configured = true;
                     }
                     Ok(())
                 }
@@ -1107,6 +1147,7 @@ impl Config {
                 }
                 "subtopic" | "topic" => {
                     if let Some(ref val) = v {
+                        self.subscription_bindings_seen = true;
                         self.parse_binding(val, k == "topic").map_err(|e| ConfigError::ParseContext {
                             file: filename.to_string(),
                             line: line_no,
@@ -1254,7 +1295,17 @@ impl Config {
                 }
                 "instances" => {
                     if let Some(ref val) = v {
+                        if self.exchange_split_configured {
+                            return Err(ConfigError::ParseContext {
+                                file: filename.to_string(),
+                                line: line_no,
+                                message:
+                                    "instances and exchangeSplit cannot both be declared; exchangeSplit sets the shard count"
+                                        .to_string(),
+                            });
+                        }
                         self.instances = parse_count(val);
+                        self.instances_configured = true;
                     }
                     Ok(())
                 }
@@ -1848,7 +1899,7 @@ impl Config {
         let is_default_exchange = self.exchange == "xpublic" || self.exchange == "default";
 
         if !is_default_exchange {
-            self.exchange.clone()
+            self.apply_exchange_split(self.exchange.clone())
         } else {
             let is_poll_or_post_or_watch = ["poll", "post", "watch"].contains(&self.component.as_str());
 
@@ -1906,18 +1957,44 @@ impl Config {
                     base_ex = format!("{}_{}", base_ex, suffix);
                 }
 
-                if self.exchange_split > 1 {
-                    let instance_no = self
-                        .no
-                        .or_else(|| self.options.get("no").and_then(|v| v.parse().ok()))
-                        .unwrap_or(0);
-                    if instance_no > 0 {
-                        base_ex = format!("{}{:02}", base_ex, instance_no % self.exchange_split);
-                    }
-                }
-
-                base_ex
+                self.apply_exchange_split(base_ex)
             }
+        }
+    }
+
+    fn apply_exchange_split(&self, base_exchange: String) -> String {
+        if self.exchange_split <= 1 {
+            return base_exchange;
+        }
+
+        if self.exchange_split_configured {
+            format!("{}{:02}", base_exchange, self.exchange_split_index())
+        } else {
+            let instance_no = self
+                .no
+                .or_else(|| self.options.get("no").and_then(|value| value.parse().ok()))
+                .unwrap_or(0);
+            if instance_no > 0 {
+                format!("{}{:02}", base_exchange, instance_no % self.exchange_split)
+            } else {
+                base_exchange
+            }
+        }
+    }
+
+    fn exchange_split_index(&self) -> u32 {
+        if self.exchange_split == 0 {
+            return 0;
+        }
+        if self.exchange_split_configured {
+            self.instance
+                .map(|instance| instance.saturating_sub(1) % self.exchange_split)
+                .unwrap_or(0)
+        } else {
+            self.no
+                .or_else(|| self.options.get("no").and_then(|value| value.parse().ok()))
+                .map(|number| number % self.exchange_split)
+                .unwrap_or(0)
         }
     }
 
@@ -1953,7 +2030,12 @@ impl Config {
         // persisted rand4 value so the expanded queue name remains stable across runs.
         vars.insert("RANDID".to_string(), self.rand4.clone());
 
-        variable_expansion::expand_variables(&self.queue_name, &vars)
+        let queue_name = variable_expansion::expand_variables(&self.queue_name, &vars);
+        if self.exchange_split_configured && self.exchange_split > 1 {
+            format!("{}.{:02}", queue_name, self.exchange_split_index())
+        } else {
+            queue_name
+        }
     }
 
     fn include_file(&mut self, filename: &str) -> Result<(), ConfigError> {

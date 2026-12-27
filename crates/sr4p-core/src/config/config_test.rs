@@ -1316,6 +1316,117 @@ fn test_exchange_suffix_resolution() {
 }
 
 #[test]
+fn exchange_split_sets_instances_and_resolves_one_exchange_and_queue_per_instance() {
+    let base_exchange = "xs_tfeed_winnow_primary_to_secondary";
+    let mut unsharded_view = Config::default();
+    unsharded_view.component = "winnow".to_string();
+    unsharded_view
+        .parse_string(
+            &format!(
+                "broker amqp://feeder@localhost/\nexchange {}\nno 4\nexchangeSplit 5\ntopic mirror.#\n",
+                base_exchange
+            ),
+            "mirror.conf",
+        )
+        .unwrap();
+    assert_eq!(
+        unsharded_view.subscriptions[0].bindings[0].exchange.as_deref(),
+        Some(format!("{}00", base_exchange).as_str())
+    );
+    assert!(unsharded_view.subscriptions[0].queue.name.ends_with(".00"));
+
+    for (instance, suffix) in [(1, "00"), (2, "01"), (3, "02"), (4, "03"), (5, "04")] {
+        let mut config = Config::default();
+        config.component = "winnow".to_string();
+        config.instance = Some(instance);
+        config
+            .parse_string(
+                &format!(
+                    "broker amqp://feeder@localhost/\nexchange {}\nexchangeSplit 5\ntopic mirror.#\n",
+                    base_exchange
+                ),
+                "mirror.conf",
+            )
+            .unwrap();
+
+        assert_eq!(config.instances, 5);
+        assert_eq!(config.subscriptions.len(), 1);
+        assert_eq!(
+            config.subscriptions[0].bindings[0].exchange.as_deref(),
+            Some(format!("{}{}", base_exchange, suffix).as_str())
+        );
+        assert!(config.subscriptions[0].queue.name.ends_with(&format!(".{}", suffix)));
+    }
+}
+
+#[test]
+fn exchange_split_and_instances_are_mutually_exclusive_explicit_settings() {
+    for content in ["instances 5\nexchangeSplit 5\n", "exchangeSplit 5\ninstances 5\n"] {
+        let mut config = Config::default();
+        let error = config.parse_string(content, "mirror.conf").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("instances and exchangeSplit cannot both be declared"),
+            "unexpected error: {error}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_instances_keep_their_shared_queue_and_binding() {
+    let mut config = Config::default();
+    config.component = "winnow".to_string();
+    config
+        .parse_string(
+            "broker amqp://feeder@localhost/\nexchange xs_tfeed_winnow\ninstances 5\ntopic mirror.#\n",
+            "mirror.conf",
+        )
+        .unwrap();
+
+    assert_eq!(config.instances, 5);
+    assert_eq!(
+        config.subscriptions[0].bindings[0].exchange.as_deref(),
+        Some("xs_tfeed_winnow")
+    );
+    assert!(!config.subscriptions[0].queue.name.ends_with(".00"));
+}
+
+#[test]
+fn exchange_split_must_precede_subscription_bindings() {
+    let mut config = Config::default();
+    config.component = "winnow".to_string();
+    config.parse_string("broker amqp://feeder@localhost/", "mirror.conf").unwrap();
+    config.parse_string("exchange xs_tfeed_winnow", "mirror.conf").unwrap();
+    config.parse_string("topic mirror.#", "mirror.conf").unwrap();
+
+    let error = config.parse_string("exchangeSplit 5", "mirror.conf").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("exchangeSplit must be declared before subscription bindings"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn restored_subscription_state_does_not_make_exchange_split_look_late() {
+    let mut config = Config::default();
+    config.subscriptions.push(Subscription::new(
+        None,
+        "restored_queue".to_string(),
+        "restored_queue".to_string(),
+        None,
+        "mirror.#".to_string(),
+    ));
+
+    config.parse_string("exchangeSplit 5", "mirror.conf").unwrap();
+
+    assert_eq!(config.instances, 5);
+    assert!(config.subscriptions.is_empty());
+}
+
+#[test]
 fn test_poll_component_exchange_resolution() {
     let mut config = Config::default();
     config.parse_string("component poll", "test.conf").unwrap();

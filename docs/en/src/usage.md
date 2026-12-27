@@ -93,6 +93,18 @@ The status table keeps its existing columns and separates groups with headings.
 Per-flow cache/state files are also stored under the group path. Python `sr3`
 continues to use the default group; named groups are an `sr4p` extension.
 
+## Partitioned consumers
+
+A consumer config can use `exchangeSplit N` to run one worker per partition.
+For example, `exchange xs_tfeed_winnow_primary_to_secondary` with
+`exchangeSplit 5` starts five instances. They bind to the base exchange with
+suffixes `00` through `04`, and each gets a distinct queue. Put `exchangeSplit`
+before the first `topic`/`subtopic` directive or any include that defines
+bindings. It sets the instance count, so do not also declare `instances`.
+Publishers remain responsible for declaring the partition exchanges.
+`sr4p show` displays all resolved shard queues and bindings under the single
+configuration.
+
 # The GUI
 
 The GUI is unique to Sarracenia Purpurea. Invoke it with:

@@ -309,7 +309,26 @@ impl IoBackend for NativeBackend {
             let component = crate::config::detect_component(&config_file);
             let mut config = crate::Config::new();
             config.apply_component_defaults(&component);
-            if config.load(&config_file).is_ok() && config.finalize().is_ok() {
+            if config.load(&config_file).is_err() || config.finalize().is_err() {
+                continue;
+            }
+
+            let mut shard_subscriptions = Vec::new();
+            let mut all_shards_loaded = true;
+            if config.exchange_split > 1 {
+                for instance in 2..=config.exchange_split {
+                    let mut shard_config = crate::Config::new();
+                    shard_config.instance = Some(instance);
+                    shard_config.apply_component_defaults(&component);
+                    if shard_config.load(&config_file).is_err() || shard_config.finalize().is_err() {
+                        all_shards_loaded = false;
+                        break;
+                    }
+                    shard_subscriptions.extend(shard_config.subscriptions);
+                }
+            }
+            if all_shards_loaded {
+                config.subscriptions.extend(shard_subscriptions);
                 results.push(config_info_from_config(
                     &config,
                     &config_file,
@@ -3842,6 +3861,37 @@ mod tests {
                 (GraphEndpoint::Config(_), GraphEndpoint::Exchange(_)) | (GraphEndpoint::Exchange(_), GraphEndpoint::Config(_))
             )
         }));
+    }
+
+    #[test]
+    fn exchange_split_subscriptions_render_one_edge_per_partition() {
+        let mut config = graph_config("mirror", "winnow", None, Some("exchange00"), None, None, None, None);
+        config.subscription_links = (0..5)
+            .map(|index| ExchangeLink {
+                exchange: format!("exchange{:02}", index),
+                topic: "v03.post.#".to_string(),
+                broker_id: None,
+            })
+            .collect();
+
+        let mut app = MyApp::new(Arc::new(DummyBackend));
+        app.build_graph(vec![config], HashMap::new());
+
+        assert_eq!(app.exchange_nodes.len(), 5);
+        assert_eq!(
+            app.edges
+                .iter()
+                .filter(|edge| matches!(edge.start, GraphEndpoint::Exchange(_)) && edge.end == GraphEndpoint::Config(0))
+                .count(),
+            5
+        );
+        assert_eq!(
+            app.exchange_nodes
+                .iter()
+                .map(|exchange| exchange.name.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["exchange00", "exchange01", "exchange02", "exchange03", "exchange04"])
+        );
     }
 
     #[test]

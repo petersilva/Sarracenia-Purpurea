@@ -267,8 +267,8 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         anyhow::bail!("No configuration files matched the declaration request.");
     }
 
-    // Resolve each config once. All declaration passes and retries use this
-    // snapshot, including its queue names and persisted random identifiers.
+    // Resolve each config once per shard. All declaration passes and retries
+    // use these snapshots, including their queue names and persisted identifiers.
     let mut loaded_configs = Vec::with_capacity(configs.len());
     for config_file in &configs {
         let component = detect_component(config_file);
@@ -277,10 +277,19 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         config
             .load(config_file)
             .map_err(|e| anyhow::anyhow!("Failed to load {}: {}", config_file, e))?;
-        config
-            .finalize()
-            .map_err(|e| anyhow::anyhow!("Failed to finalize {}: {}", config_file, e))?;
-        loaded_configs.push((config_file.clone(), component, config));
+
+        if config.exchange_split > 1 {
+            let split_count = config.exchange_split;
+            for instance in 1..=split_count {
+                let shard_config = load_config_shard(config_file, &component, instance)?;
+                loaded_configs.push((config_file.clone(), component.clone(), shard_config));
+            }
+        } else {
+            config
+                .finalize()
+                .map_err(|e| anyhow::anyhow!("Failed to finalize {}: {}", config_file, e))?;
+            loaded_configs.push((config_file.clone(), component, config));
+        }
     }
 
     // `declare --users` is also used during host setup before any flow configs
@@ -383,6 +392,19 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         users,
         admin_exchanges,
     })
+}
+
+fn load_config_shard(config_file: &str, component: &str, instance: u32) -> Result<Config> {
+    let mut config = Config::new();
+    config.instance = Some(instance);
+    config.apply_component_defaults(component);
+    config
+        .load(config_file)
+        .map_err(|error| anyhow::anyhow!("Failed to load shard {} of {}: {}", instance, config_file, error))?;
+    config
+        .finalize()
+        .map_err(|error| anyhow::anyhow!("Failed to finalize shard {} of {}: {}", instance, config_file, error))?;
+    Ok(config)
 }
 
 async fn declare_until_success(config_patterns: Vec<String>, declare_users: bool) -> Result<()> {
@@ -528,8 +550,11 @@ async fn declare_until_success(config_patterns: Vec<String>, declare_users: bool
         }
 
         if bindings_done.iter().all(|done| *done) {
+            let mut completed_configs = std::collections::HashSet::new();
             for (config_file, _, _) in &plan.loaded_configs {
-                println!("Declaration complete for {}.", config_file);
+                if completed_configs.insert(config_file) {
+                    println!("Declaration complete for {}.", config_file);
+                }
             }
             return Ok(());
         }
@@ -733,6 +758,22 @@ async fn main() -> Result<()> {
                         if let Err(e) = config.finalize() {
                             log::error!("Failed to finalize {}: {}", config_file, e);
                             continue;
+                        }
+                        if config.exchange_split > 1 {
+                            let shard_configs: Result<Vec<_>> = (2..=config.exchange_split)
+                                .map(|instance| load_config_shard(&config_file, &component, instance))
+                                .collect();
+                            match shard_configs {
+                                Ok(shards) => {
+                                    for shard in shards {
+                                        config.subscriptions.extend(shard.subscriptions);
+                                    }
+                                }
+                                Err(e) => {
+                                    log::error!("Failed to resolve every shard of {}: {:#}", config_file, e);
+                                    continue;
+                                }
+                            }
                         }
                         let mut sorted_config = serde_json::to_value(&config)?;
                         sr4p::config::duration_format::humanize_config_duration_fields(&mut sorted_config)?;
@@ -1645,12 +1686,12 @@ async fn main() -> Result<()> {
             instance,
         } => {
             let mut config = Config::new();
+            config.instance = Some(instance);
             config.apply_component_defaults(&component);
             config.load(&config_file)?;
             config.finalize()?;
             // Per-instance retry queues are named after the instance number,
             // matching Python's `post_retry_%03d`.
-            config.instance = Some(instance);
 
             let state_dir = paths::get_config_state_dir(
                 config.host_dir.as_deref(),

@@ -79,6 +79,9 @@ authorizes runtime behavior changes.
   semantics. Bindings already resolved by a preceding `subtopic`/`topic` remain attached to
   their original broker. Exchange suffix/prefix settings are snapshotted when each
   subscription is resolved, so later settings affect only subsequent subscriptions.
+  `exchangeSplit` is the exception: it must precede all subscription bindings/includes,
+  sets `instances`, and gives each instance its own partition binding and queue. A config
+  must not explicitly declare both `exchangeSplit` and `instances`.
 
 ## Python flowcb plugins
 
