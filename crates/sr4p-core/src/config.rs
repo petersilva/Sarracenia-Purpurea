@@ -12,6 +12,7 @@ use thiserror::Error;
 
 pub mod convert;
 pub mod credentials;
+pub mod duration_format;
 pub mod paths;
 pub mod publisher;
 pub mod state;

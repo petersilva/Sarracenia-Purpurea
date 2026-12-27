@@ -734,7 +734,8 @@ async fn main() -> Result<()> {
                             log::error!("Failed to finalize {}: {}", config_file, e);
                             continue;
                         }
-                        let sorted_config = serde_json::to_value(&config)?;
+                        let mut sorted_config = serde_json::to_value(&config)?;
+                        sr4p::config::duration_format::humanize_config_duration_fields(&mut sorted_config)?;
                         let json = serde_json::to_string_pretty(&sorted_config)?;
                         println!("--- Configuration: {} ---\n{}\n", config_file, json);
                     }

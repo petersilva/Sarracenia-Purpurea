@@ -6275,6 +6275,7 @@ dependencies = [
  "glob",
  "hex",
  "hostname",
+ "humantime",
  "lapin",
  "lazy_static",
  "libc",

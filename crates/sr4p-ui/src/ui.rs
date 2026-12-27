@@ -997,8 +997,12 @@ fn parse_show_output(output: &str) -> Result<Vec<(String, crate::Config)>, Strin
     let mut json = String::new();
 
     let parse_current = |path: String, json: &str| -> Result<(String, crate::Config), String> {
-        let config =
+        let mut value: serde_json::Value =
             serde_json::from_str(json).map_err(|error| format!("Failed to parse resolved config {}: {}", path, error))?;
+        crate::config::duration_format::restore_config_duration_fields(&mut value)
+            .map_err(|error| format!("Failed to parse resolved config {}: {}", path, error))?;
+        let config =
+            serde_json::from_value(value).map_err(|error| format!("Failed to parse resolved config {}: {}", path, error))?;
         Ok((path, config))
     };
 
@@ -4645,8 +4649,12 @@ mod tests {
 
     #[test]
     fn remote_show_output_parses_multiple_resolved_configs() {
-        let config = crate::Config::new();
-        let json = serde_json::to_string_pretty(&config).unwrap();
+        let mut config = crate::Config::default();
+        config.sleep = std::time::Duration::new(1, 250_000_000);
+        config.file_age_max = std::time::Duration::from_secs(29 * 24 * 60 * 60);
+        let mut value = serde_json::to_value(&config).unwrap();
+        crate::config::duration_format::humanize_config_duration_fields(&mut value).unwrap();
+        let json = serde_json::to_string_pretty(&value).unwrap();
         let output = format!(
             "--- Configuration: /remote/configs/subscribe/one.conf ---\n{}\n--- Configuration: /remote/configs/post/two.conf ---\n{}\n",
             json, json
@@ -4657,6 +4665,8 @@ mod tests {
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved[0].0, "/remote/configs/subscribe/one.conf");
         assert_eq!(resolved[1].0, "/remote/configs/post/two.conf");
+        assert_eq!(resolved[0].1.sleep, std::time::Duration::new(1, 250_000_000));
+        assert_eq!(resolved[0].1.file_age_max, std::time::Duration::from_secs(29 * 24 * 60 * 60));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
