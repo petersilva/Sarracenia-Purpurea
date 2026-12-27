@@ -24,6 +24,14 @@ fn has_unencoded_hash_in_password(url: &str) -> bool {
     password.contains('#')
 }
 
+fn normalized_amqp_path(path: &str) -> &str {
+    if path == "/" || path == "/%2f" || path.is_empty() {
+        "/"
+    } else {
+        path.trim_matches('/')
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Credential {
     #[serde(with = "url_serde")]
@@ -144,13 +152,19 @@ impl Credential {
 
 #[derive(Debug, Clone, Default)]
 pub struct CredentialDb {
+    /// Effective flat map kept for compatibility with callers that inspect or
+    /// inject credentials directly. On-disk global entries are first-wins here.
     pub credentials: HashMap<String, Credential>,
+    global_file_credentials: HashMap<String, Credential>,
+    group_credentials: HashMap<String, HashMap<String, Credential>>,
 }
 
 impl CredentialDb {
     pub fn new() -> Self {
         Self {
             credentials: HashMap::new(),
+            global_file_credentials: HashMap::new(),
+            group_credentials: HashMap::new(),
         }
     }
 
@@ -166,12 +180,44 @@ impl CredentialDb {
             }
             if let Ok(cred) = Credential::parse(line) {
                 let key = self.make_key(&cred.url);
+                self.global_file_credentials
+                    .entry(key.clone())
+                    .or_insert_with(|| cred.clone());
                 // Credentials explicitly attached to a Config (for example by an
                 // embedding application) take precedence over the on-disk defaults.
                 self.credentials.entry(key).or_insert(cred);
             }
         }
         Ok(())
+    }
+
+    /// Load a group's credentials without merging them into the global fallback
+    /// map. Group precedence is applied by `get_for_group`.
+    pub fn load_group(&mut self, group_path: &str, path: &Path) -> Result<(), ConfigError> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let content = std::fs::read_to_string(path)?;
+        let parsed: Vec<_> = content
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| Credential::parse(line).ok())
+            .map(|cred| (self.make_key(&cred.url), cred))
+            .collect();
+        let group = self.group_credentials.entry(group_path.to_string()).or_default();
+        for (key, cred) in parsed {
+            group.entry(key).or_insert(cred);
+        }
+        Ok(())
+    }
+
+    pub fn clear_group_credentials(&mut self) {
+        self.group_credentials.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.credentials.is_empty() && self.group_credentials.values().all(HashMap::is_empty)
     }
 
     pub fn make_key(&self, url: &Url) -> String {
@@ -182,54 +228,70 @@ impl CredentialDb {
 
     pub fn get(&self, url_str: &str) -> Option<&Credential> {
         let url = Url::parse(url_str).ok()?;
+        self.find_in_map(&self.credentials, &url)
+    }
+
+    /// Look up a credential by checking explicitly attached entries first,
+    /// then the innermost group through its parents, then the global file.
+    pub fn get_for_group(&self, url_str: &str, group_path: &str) -> Option<&Credential> {
+        let url = Url::parse(url_str).ok()?;
         let key = self.make_key(&url);
 
-        // Try exact match first
+        // `credentials` is public for existing embedding callers. Distinguish
+        // their entries from values copied from the global credentials file,
+        // so an explicit entry remains stronger than any group file.
         if let Some(cred) = self.credentials.get(&key) {
-            return Some(cred);
+            if self.global_file_credentials.get(&key) != Some(cred) {
+                return Some(cred);
+            }
+        }
+        for (candidate_key, cred) in &self.credentials {
+            if self.global_file_credentials.get(candidate_key) != Some(cred) && Self::matches(&url, cred) {
+                return Some(cred);
+            }
         }
 
-        // SR3 matching logic: find first that matches scheme, host, port, user
-        for cred in self.credentials.values() {
-            let u = &cred.url;
-            if url.scheme() != u.scheme() {
-                continue;
-            }
-            if url.host_str() != u.host_str() {
-                continue;
-            }
-            if url.port() != u.port() {
-                continue;
-            }
-            if url.username() != u.username() {
-                if !url.username().is_empty() {
-                    continue;
+        let segments: Vec<&str> = group_path
+            .split('/')
+            .filter(|segment| !segment.is_empty() && *segment != "." && *segment != "..")
+            .collect();
+        for depth in (1..=segments.len()).rev() {
+            let group = segments[..depth].join("/");
+            if let Some(credentials) = self.group_credentials.get(&group) {
+                if let Some(cred) = self.find_in_map(credentials, &url) {
+                    return Some(cred);
                 }
             }
-
-            // For AMQP, check vhost (path)
-            if url.scheme().starts_with("amqp") {
-                let p1 = url.path();
-                let p2 = u.path();
-                let v1 = if p1 == "/" || p1 == "/%2f" || p1.is_empty() {
-                    "/"
-                } else {
-                    p1.trim_matches('/')
-                };
-                let v2 = if p2 == "/" || p2 == "/%2f" || p2.is_empty() {
-                    "/"
-                } else {
-                    p2.trim_matches('/')
-                };
-                if v1 != v2 {
-                    continue;
-                }
-            }
-
-            return Some(cred);
         }
 
-        None
+        self.find_in_map(&self.global_file_credentials, &url)
+    }
+
+    fn find_in_map<'a>(&self, credentials: &'a HashMap<String, Credential>, url: &Url) -> Option<&'a Credential> {
+        let key = self.make_key(url);
+        if let Some(cred) = credentials.get(&key) {
+            return Some(cred);
+        }
+        credentials.values().find(|cred| Self::matches(url, cred))
+    }
+
+    fn matches(url: &Url, cred: &Credential) -> bool {
+        let candidate = &cred.url;
+        if url.scheme() != candidate.scheme()
+            || url.host_str() != candidate.host_str()
+            || url.port() != candidate.port()
+            || (url.username() != candidate.username() && !url.username().is_empty())
+        {
+            return false;
+        }
+
+        if url.scheme().starts_with("amqp") {
+            if normalized_amqp_path(url.path()) != normalized_amqp_path(candidate.path()) {
+                return false;
+            }
+        }
+
+        true
     }
 }
 
@@ -366,5 +428,69 @@ mod tests {
 
         let found = db.get("amqp://feeder@localhost/vhost").unwrap();
         assert_eq!(found.url.password(), Some("secret"));
+    }
+
+    #[test]
+    fn grouped_credential_lookup_prefers_nearest_group_then_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("credentials.conf");
+        let parent = dir.path().join("hpc_mirroring/credentials.conf");
+        let nested = dir.path().join("hpc_mirroring/small/credentials.conf");
+        std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&global, "amqp://feeder:global@localhost/vhost\n").unwrap();
+        std::fs::write(&parent, "amqp://feeder:parent@localhost/vhost\n").unwrap();
+        std::fs::write(&nested, "amqp://feeder:nested@localhost/vhost\n").unwrap();
+
+        let mut db = CredentialDb::new();
+        db.load(&global).unwrap();
+        db.load_group("hpc_mirroring", &parent).unwrap();
+        db.load_group("hpc_mirroring/small", &nested).unwrap();
+
+        assert_eq!(
+            db.get_for_group("amqp://feeder@localhost/vhost", "hpc_mirroring/small")
+                .unwrap()
+                .url
+                .password(),
+            Some("nested")
+        );
+        assert_eq!(
+            db.get_for_group("amqp://feeder@localhost/vhost", "hpc_mirroring/other")
+                .unwrap()
+                .url
+                .password(),
+            Some("parent")
+        );
+        assert_eq!(
+            db.get_for_group("amqp://feeder@localhost/vhost", "other")
+                .unwrap()
+                .url
+                .password(),
+            Some("global")
+        );
+    }
+
+    #[test]
+    fn explicitly_attached_credentials_override_group_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("credentials.conf");
+        let grouped = dir.path().join("group-credentials.conf");
+        std::fs::write(&global, "amqp://feeder:global@localhost/vhost\n").unwrap();
+        std::fs::write(&grouped, "amqp://feeder:group@localhost/vhost\n").unwrap();
+
+        let mut db = CredentialDb::new();
+        db.load(&global).unwrap();
+        db.load_group("hpc_mirroring", &grouped).unwrap();
+        let explicit = Credential::parse("amqp://feeder:explicit@localhost/vhost").unwrap();
+        let key = db.make_key(&explicit.url);
+        db.credentials.insert(key, explicit);
+
+        assert_eq!(
+            db.get_for_group("amqp://feeder@localhost/vhost", "hpc_mirroring")
+                .unwrap()
+                .url
+                .password(),
+            Some("explicit")
+        );
     }
 }

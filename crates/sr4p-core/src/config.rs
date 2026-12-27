@@ -647,6 +647,9 @@ impl Config {
         };
         let group_changed = self.group_path != group_path;
         self.group_path = group_path;
+        if group_changed {
+            self.credentials.clear_group_credentials();
+        }
         if group_changed && !self.group_path.is_empty() {
             let config_dir = self
                 .restricted_include_root
@@ -655,6 +658,7 @@ impl Config {
             let group_path = self.group_path.clone();
             let component = self.component.clone();
             self.load_group_defaults_in(&config_dir, &group_path, &component);
+            self.load_group_credentials_in(&config_dir, &group_path);
         }
         let content = std::fs::read_to_string(&path).map_err(|_| ConfigError::FileNotFound(path.display().to_string()))?;
 
@@ -835,6 +839,24 @@ impl Config {
                         log::warn!("Failed to load group default config {}: {}", default_path.display(), e);
                     }
                 }
+            }
+        }
+    }
+
+    fn load_group_credentials_in(&mut self, config_dir: &Path, group_path: &str) {
+        let segments: Vec<String> = Path::new(group_path)
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy().to_string()),
+                _ => None,
+            })
+            .collect();
+
+        for depth in 1..=segments.len() {
+            let group = segments[..depth].join("/");
+            let path = config_dir.join(&group).join("credentials.conf");
+            if let Err(e) = self.credentials.load_group(&group, &path) {
+                log::warn!("Failed to load group credentials {}: {}", path.display(), e);
             }
         }
     }
@@ -1340,9 +1362,12 @@ impl Config {
                         // With an empty DB, retain the Rust behavior of accepting
                         // anonymous/uncredentialed broker URLs.
                         let credential_missing = self.post_broker.is_some()
-                            && !self.credentials.credentials.is_empty()
+                            && !self.credentials.is_empty()
                             && broker.password.is_none()
-                            && self.credentials.get(&broker.url.to_string()).is_none();
+                            && self
+                                .credentials
+                                .get_for_group(&broker.url.to_string(), &self.group_path)
+                                .is_none();
                         if !credential_missing {
                             self.post_broker = Some(broker);
                         }
@@ -2163,7 +2188,7 @@ impl Config {
 
         if let Some(broker) = &mut self.broker {
             if broker.password.is_none() || broker.user.as_deref() == Some("anonymous") {
-                if let Some(cred) = self.credentials.get(&broker.url.to_string()) {
+                if let Some(cred) = self.credentials.get_for_group(&broker.url.to_string(), &self.group_path) {
                     let _ = broker.url.set_username(cred.url.username());
                     let _ = broker.url.set_password(cred.url.password());
                     broker.user = Some(cred.url.username().to_string());
@@ -2182,7 +2207,7 @@ impl Config {
 
         if let Some(broker) = &mut self.post_broker {
             if broker.password.is_none() || broker.user.as_deref() == Some("anonymous") {
-                if let Some(cred) = self.credentials.get(&broker.url.to_string()) {
+                if let Some(cred) = self.credentials.get_for_group(&broker.url.to_string(), &self.group_path) {
                     let _ = broker.url.set_username(cred.url.username());
                     let _ = broker.url.set_password(cred.url.password());
                     broker.user = Some(cred.url.username().to_string());
@@ -2194,7 +2219,7 @@ impl Config {
         for sub in &mut self.subscriptions {
             if let Some(cred) = &mut sub.broker {
                 if cred.url.password().is_none() || cred.url.username() == "anonymous" {
-                    if let Some(db_cred) = self.credentials.get(&cred.url.to_string()) {
+                    if let Some(db_cred) = self.credentials.get_for_group(&cred.url.to_string(), &self.group_path) {
                         let _ = cred.url.set_username(db_cred.url.username());
                         let _ = cred.url.set_password(db_cred.url.password());
                     } else if cred.url.username() == "anonymous" || cred.url.username().is_empty() {
@@ -2208,7 +2233,7 @@ impl Config {
         for publ in &mut self.publishers {
             if let Some(cred) = &mut publ.broker {
                 if cred.url.password().is_none() {
-                    if let Some(db_cred) = self.credentials.get(&cred.url.to_string()) {
+                    if let Some(db_cred) = self.credentials.get_for_group(&cred.url.to_string(), &self.group_path) {
                         let _ = cred.url.set_password(db_cred.url.password());
                     }
                 }

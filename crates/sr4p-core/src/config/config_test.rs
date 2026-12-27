@@ -555,6 +555,43 @@ fn nested_group_defaults_apply_outer_to_inner_with_component_overrides() {
 }
 
 #[test]
+fn loading_nested_config_loads_credentials_for_its_group_chain() {
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let nested_component = dir.path().join("hpc_mirroring/small/post");
+    std::fs::create_dir_all(&nested_component).unwrap();
+    std::fs::write(dir.path().join("credentials.conf"), "amqp://feeder:global@localhost/vhost\n").unwrap();
+    std::fs::write(
+        dir.path().join("hpc_mirroring/credentials.conf"),
+        "amqp://feeder:parent@localhost/vhost\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("hpc_mirroring/small/credentials.conf"),
+        "amqp://feeder:nested@localhost/vhost\n",
+    )
+    .unwrap();
+    let config_file = nested_component.join("tt.conf");
+    std::fs::write(&config_file, "# nested group test config\n").unwrap();
+
+    let mut config = Config::new_restricted(dir.path().to_path_buf());
+    config.apply_component_defaults("post");
+    config.load(config_file.to_str().unwrap()).unwrap();
+
+    assert_eq!(config.group_path, "hpc_mirroring/small");
+    assert_eq!(
+        config
+            .credentials
+            .get_for_group("amqp://feeder@localhost/vhost", &config.group_path)
+            .unwrap()
+            .url
+            .password(),
+        Some("nested")
+    );
+}
+
+#[test]
 fn test_poll_component_default_sets_file_age_max() {
     use tempfile::tempdir;
 

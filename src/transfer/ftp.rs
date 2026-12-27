@@ -27,7 +27,7 @@ impl FtpTransfer {
         let url = url::Url::parse(url_str)?;
         let host = url.host_str().ok_or_else(|| anyhow::anyhow!("No host in URL: {}", url_str))?;
 
-        let cred = self.config.credentials.get(url_str);
+        let cred = self.config.credentials.get_for_group(url_str, &self.config.group_path);
         let use_tls = cred.map(|c| c.tls).unwrap_or(false);
         let implicit = cred.map(|c| c.implicit_ftps).unwrap_or(false);
 
@@ -52,7 +52,7 @@ impl FtpTransfer {
 
     async fn setup_ftp(&self, ftp: &mut AsyncNativeTlsFtpStream, url_str: &str) -> anyhow::Result<()> {
         let url = url::Url::parse(url_str)?;
-        let cred = self.config.credentials.get(url_str);
+        let cred = self.config.credentials.get_for_group(url_str, &self.config.group_path);
 
         let (user, pass, passive, binary) = if let Some(c) = cred {
             (

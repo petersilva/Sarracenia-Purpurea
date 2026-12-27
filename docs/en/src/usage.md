@@ -85,6 +85,10 @@ groups add the same pair of `default.inc` layers at each level, outermost
 first. The legacy root-level `default.conf` is still read for compatibility;
 `default.inc` takes precedence over it.
 
+Group credentials are read from `credentials.conf` at each group level. Lookup
+checks the innermost group first, then parent groups outward, and finally the
+global `~/.config/sr4p/credentials.conf`.
+
 The status table keeps its existing columns and separates groups with headings.
 Per-flow cache/state files are also stored under the group path. Python `sr3`
 continues to use the default group; named groups are an `sr4p` extension.
