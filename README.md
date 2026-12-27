@@ -27,8 +27,10 @@ new features.
 
 * Rust version:
    * There is a GUI? really? there is!
+   * There are configuration groups, additional concept vs. python
    * There is a web ui too... it's the same as the GUI.
    * is completely async, using mature tokio crate.
+     * rust shim likely better suited for multi-thread use.
    * was researched to be idiomatic rust, and use rust conventions.
      * internal vars do not use camel\_case for example.
    * improved directory tree walks:
