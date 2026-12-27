@@ -124,7 +124,6 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
 The following are tasks that will definitely be undertaken:
 
  * verify that original sr3 works with the current branch of sr\_insects
- * modify convert to work in place.
  * porting documentation so not to refer to original packages.
  * run hpc\_mirror example use case to exercise and demonstrate groupings.
  * discuss postformat/wis and AMQP1.0 support with the AI, even if we cannot test it.

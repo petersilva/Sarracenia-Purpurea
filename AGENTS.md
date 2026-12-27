@@ -119,10 +119,12 @@ announce are `post_paths` the flow loops over, matching Python's `sarracenia.con
 
 ## v2 config conversion
 
-`src/config/convert.rs` is a faithful port of Python's `sr3 convert`, including historical quirks,
+`crates/sr4p-core/src/config/convert.rs` is a faithful port of Python's `sr3 convert`, including historical quirks,
 comment text, and ordering. Output must remain **byte-for-byte identical** to Python for the flow-test
-configs. Do not "clean up" or modernize generated output. It reads v2 configs from the `sarra` sibling
-of the active v3 config dir, needs `--wololo` to overwrite, and `--dangerWillRobinson=N` for batches.
+configs. Do not "clean up" or modernize generated output. With no group options, it reads v2 configs
+from the `sarra` sibling of the active v3 config dir and writes into the default group. Supplying
+`--source-group` or `--destination-group` opts into group conversion; an omitted side means the
+default group. Overwriting needs `--wololo`, and multi-file overwrites need `--dangerWillRobinson=N`.
 
 ## Flow / integration tests
 
