@@ -734,7 +734,8 @@ async fn main() -> Result<()> {
                             log::error!("Failed to finalize {}: {}", config_file, e);
                             continue;
                         }
-                        let json = serde_json::to_string_pretty(&config)?;
+                        let sorted_config = serde_json::to_value(&config)?;
+                        let json = serde_json::to_string_pretty(&sorted_config)?;
                         println!("--- Configuration: {} ---\n{}\n", config_file, json);
                     }
                     Err(e) => log::error!("Failed to load {}: {}", config_file, e),
