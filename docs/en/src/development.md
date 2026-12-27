@@ -64,6 +64,7 @@ so re-worked v02 and v03 postformat manually.
 ## Incrementing Version
 
 * edit cargo.toml in the root of the tree.
+* cargo update --workspace
 * cargo check --workspace --locked to update cargo.lock.
 * commit both.
 

@@ -77,6 +77,8 @@ That was a working title. looking for other name:
 
 * I still like the idea of purp4 ... 
 
+* when Renamed, strings substituted: sr3rs, SR3RS, Sr3rs, then look at the file names and make the same substitutions..
+
 Other ideas?
 
 ## Dreams: Unimplemented New/Divergent Features:
@@ -121,8 +123,10 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
 
 The following are tasks that will definitely be undertaken:
 
- * run hpc\_mirror example use case to exercise and demonstrate groupings.
  * verify that original sr3 works with the current branch of sr\_insects
+ * modify convert to work in place.
+ * porting documentation so not to refer to original packages.
+ * run hpc\_mirror example use case to exercise and demonstrate groupings.
  * discuss postformat/wis and AMQP1.0 support with the AI, even if we cannot test it.
  * audits.
    * log rotation?
@@ -135,6 +139,7 @@ The following are tasks that will definitely be undertaken:
  * GUI
     * graphical config methog via right-clicks?
     * right-click Menu over background: New flow, New Connection, New Exchange
+    * try out GPUI framework... major re-work.
 
 
 ## Cannot Do
@@ -144,13 +149,15 @@ there is no way to determine if a feature works.
 
  * AMQP 1.0 need test cases for interop.
  * postformat/wis test cases for interop. potentially 
+ * many sr3 plugins that are not public.
+
 
 ## Worries
- * processing of link & rename arguments does not feel right. need review and test suite.
-   I think it works just well enough to pass the flow tests, but not really correct.
+ * processing of link & rename arguments might not be quite right. need review and test suite.
+   It works well enough to pass the flow tests, but not sure how complete the coverage is.
    _This was largely addressed by the shim tests, which now all pass. so not sure this is an issue
    anymore_.
- * (intermittent?) in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
+ * Sometimes (intermittent?) in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
    * I think it is because directory is all variables. it needs to use the resolved version.
    * then it went away... keep it in mind if it happens again. ?
  * re-add nodupe/redis functionality? 
