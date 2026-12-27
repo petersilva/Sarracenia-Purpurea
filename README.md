@@ -25,10 +25,11 @@ new features.
    * Can write much quicker/faster/better rust plugins too, but then you have to add them to the rust package and build
      from source. Still thinking about how that should work.
 
-* Rust version:
-   * There is a GUI? really? there is!
-   * There are configuration groups, additional concept vs. python
+* New in the Purpurea:
+   * GUI! visually helpful, responsive and useful Graphical User Interface.
+   * Hierarchical Configuration groups, 
    * There is a web ui too... it's the same as the GUI.
+   * shim library supports MQTT.
    * is completely async, using mature tokio crate.
      * rust shim likely better suited for multi-thread use.
    * was researched to be idiomatic rust, and use rust conventions.

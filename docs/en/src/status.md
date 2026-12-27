@@ -1,6 +1,10 @@
 
 # Project Status
 
+Sarracenia-Purpurea is a fairly complete freestanding replacement for both 
+metpx-sr3 (python CLI), metpx-sr3c  (minimalist C posting library.) As far
+as we can tell, everything works.
+
 Tracking what is going on in the project.
 
 Got to this point by running flow tests:
@@ -10,12 +14,12 @@ Got to this point by running flow tests:
  * runs all rust built unit tests
  * runs all shim library unit tests (test\_shim\_* imported from metpx-sr3c)
 
-In December 2026, this is passing more tests than the Python implementation, but
-there is zero real-world use of sr4p so far.
+In December 2026, this is passing more tests than the Python implementation, and
+all available tests but there is zero real-world use of sr4p so far.
+Now effort is on building more tests to demonstrate features.
 
 Now that all these tests are passing, we have a baseline we 
 can use for re-factoring and regression testing.
-
 
 This was initially done using the python version as a crutch:
 The python version is patched a bit, described under Testing Method.
@@ -25,6 +29,7 @@ After the flows were passing, refactors are happenning:
    * python plugin search used to just get ignored. now crashes more appropriately.
    * Rust version now has config option implemented, reducing one python crutch.
    * with the above two taken care, or, can now work on github workflows.
+   * worked on C once the python components tests were passing.
 
 
 So this was developed using AI.
@@ -43,12 +48,16 @@ So this was developed using AI.
 
 ## What Should it be Called?
 
-sr4p is kind of a working title. looking for other name:
-* reduce potential for confusion with sr3, as they may diverge in future. 
+This project was originally developed as "sr3rs".
+That was a working title. looking for other name:
+* reduce potential for confusion with sr3, as they may diverge in future.  
+* so a superstring of sr3 is best avoided.
 * reduce potential for confusion with bug reports, so a more distinctive name might be better.
+* new thing will have better features.
 
 ### Names
 
+* it had a working title of sr3rs. 
 * purpurea 4  ... Sarracenia Purpurea is a common variety of Sarracenia, and it's purplish, or 
   at a stretch, kind of rust/oxide coloured.  I would think the cli being purpurea4 is too long,
   so would shorten to purp4, Unfortunately, there is a social network called purp. Is that confusing?
@@ -84,7 +93,7 @@ does not do.
  * components in passive mode look at the output exchange, and prime their duplicate suppression cache that way.
  * components in passive mode do not perform their gather phase other than looking at the output exchange as just explained.
  * active modes perform the standard gather function for whatever the component does.
- * active mode publishes to the output_exchange.
+ * active mode publishes to the output\_exchange.
 
 
 ### A stable ABI for rust plugins?
@@ -110,8 +119,11 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
 
 ## ToDo
 
- * time interval display format?  sec+usec isn't doing it for me.
- * *show* configuration elements should be in alphabetical order.
+The following are tasks that will definitely be undertaken:
+
+ * run hpc\_mirror example use case to exercise and demonstrate groupings.
+ * verify that original sr3 works with the current branch of sr\_insects
+ * discuss postformat/wis and AMQP1.0 support with the AI, even if we cannot test it.
  * audits.
    * log rotation?
  * move the pclean plugins into the sr\_insects, so no mods required to sr3 at all.
@@ -123,11 +135,21 @@ Be able to group configs by purpose, e.g. radar/4MSC/shovel/...  radar/4NAVCANAD
  * GUI
     * graphical config methog via right-clicks?
     * right-click Menu over background: New flow, New Connection, New Exchange
- * GUI: manage sr3 (python configuration) also.
- * (worry) processing of link & rename arguments does not feel right. need review and test suite.
+
+
+## Cannot Do
+
+All of the work done is because there are tests to run against. If there are no tests,
+there is no way to determine if a feature works.
+
+ * AMQP 1.0 need test cases for interop.
+ * postformat/wis test cases for interop. potentially 
+
+## Worries
+ * processing of link & rename arguments does not feel right. need review and test suite.
    I think it works just well enough to pass the flow tests, but not really correct.
-   This was addressed a lot by the shim tests, which now all pass. so not sure this is an issue
-   anymore.
+   _This was largely addressed by the shim tests, which now all pass. so not sure this is an issue
+   anymore_.
  * (intermittent?) in partitioned\_flow, config/subscribe/amqp\_f30 does not show in the ui.
    * I think it is because directory is all variables. it needs to use the resolved version.
    * then it went away... keep it in mind if it happens again. ?
@@ -221,6 +243,8 @@ will override the presence of the rust implementation and run sr3
 
 Elements already addressed in the current implementation.
 
+ * *show* configuration elements should be in alphabetical order.
+ * time interval display format?  sec+usec isn't doing it for me.
  * find out if rmdir events work.
    * the test\_shim suite identified and fixed issues with rmdir. solid now.
  * split rust into distinct crates for reduce dependencies: sr4p, ui, post, and shim.
@@ -236,6 +260,7 @@ Elements already addressed in the current implementation.
  * GUI add storage cylinders with vectors.
  * GUI add external brokers as circles. 
  * GUI add ssh remote configuration management.
+ * GUI: manage sr3 (python configuration) also.
  * regex groups (matching $1,$2 in accept statements) 
  * mqtt support done, all tests now pass
  * github actions to run flow tests with both amqp and mqtt.
