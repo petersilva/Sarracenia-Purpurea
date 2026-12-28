@@ -92,6 +92,11 @@ global `~/.config/sr4p/credentials.conf`.
 The status table keeps its existing columns and separates groups with headings.
 Per-flow cache/state files are also stored under the group path. Python `sr3`
 continues to use the default group; named groups are an `sr4p` extension.
+Generated default queue names in named groups include the dotted group path
+between the broker user and component (for example,
+`q_tfeed.hpc_mirroring.small.winnow.mirror...`). The default group's queue
+names are unchanged. Explicit `queueName` templates can use `${CONFIG_GROUP}`
+to include the dotted group path themselves.
 
 ## Partitioned consumers
 

@@ -82,6 +82,10 @@ authorizes runtime behavior changes.
   `exchangeSplit` is the exception: it must precede all subscription bindings/includes,
   sets `instances`, and gives each instance its own partition binding and queue. A config
   must not explicitly declare both `exchangeSplit` and `instances`.
+- Generated queues keep the legacy name in the default group. In named groups, the
+  default template inserts the dotted `Config::group_path` via `${CONFIG_GROUP}`. An
+  explicitly configured `queueName` is not rewritten, but `${CONFIG_GROUP}` is available
+  in its template.
 
 ## Python flowcb plugins
 
