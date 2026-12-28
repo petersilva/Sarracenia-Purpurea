@@ -126,29 +126,12 @@ The following are tasks that will definitely be undertaken:
  * verify that original sr3 works with the current branch of sr\_insects
  * porting documentation so not to refer to original packages.
  * run hpc\_mirror example use case to exercise and demonstrate groupings.
- * discuss postformat/wis and AMQP1.0 support with the AI, even if we cannot test it.
- * audits.
-   * log rotation?
+ * match status and metrics display of metpx-sr3 (very incomplete now.)
  * move the pclean plugins into the sr\_insects, so no mods required to sr3 at all.
- * re-factor. I talked it over with Grok, and I think the sender needs re-factoring.
-   It re-implements subscription client, differently, from the rest of the subscribers.
-   afaict, there is no reason for that, and it contradicts the python design, where sender
-   is a child class from subscribe and uses the consumer/subscriber code untouched.
- * tls\_rigour?
  * GUI
     * graphical config methog via right-clicks?
     * right-click Menu over background: New flow, New Connection, New Exchange
     * try out GPUI framework... major re-work.
-
-
-## Cannot Do
-
-All of the work done is because there are tests to run against. If there are no tests,
-there is no way to determine if a feature works.
-
- * AMQP 1.0 need test cases for interop.
- * postformat/wis test cases for interop. potentially 
- * many sr3 plugins that are not public.
 
 
 ## Worries
