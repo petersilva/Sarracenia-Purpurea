@@ -68,3 +68,15 @@ so re-worked v02 and v03 postformat manually.
 * cargo check --workspace --locked to update cargo.lock.
 * commit both.
 
+## Clean up Rabbitmq
+
+Sometimes flow runs go bad, and you need to clean up the broker.
+
+```
+    adminpw="`awk ' /bunnymaster:.*@localhost/ { sub(/^.*:/,""); sub(/@.*$/,""); print $1; exit }; '  ~/.config/sr4p/credentials.conf`"
+    for q in `rabbitmqadmin -H localhost -u bunnymaster -p ${adminpw} -f tsv list  queues | awk ' (NR==1) {next;} {print $1;};'`
+    do 
+    rabbitmqadmin -H localhost -u bunnymaster -p ${adminpw} delete queue name=${q}
+    done
+
+```
