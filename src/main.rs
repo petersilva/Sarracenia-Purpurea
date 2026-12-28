@@ -1212,7 +1212,7 @@ async fn main() -> Result<()> {
                 let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
 
                 let mut state = if state_dir.join("disabled").exists() {
-                    "stop".to_string()
+                    "disabled".to_string()
                 } else if crashed_count > 0 && running_count == 0 {
                     "crashed".to_string()
                 } else if instances_requested == 0 && running_count == 0 {

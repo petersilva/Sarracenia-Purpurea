@@ -90,7 +90,7 @@ pub fn get_state(config_file: &str) -> String {
     let is_interactive = (component == "post" || component == "cpost") && config.sleep.is_zero();
 
     let mut state = if state_dir.join("disabled").exists() {
-        "stop".to_string()
+        "disabled".to_string()
     } else if instances_requested == 0 && running_count == 0 {
         if is_interactive {
             "inte".to_string()
