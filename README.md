@@ -82,7 +82,7 @@ there is no sr4p\_cpost (would be synonym of sr4p\_post anyways.)
 
 If you are on linux or perhaps WSL, the local ui might work. to  try it out:
 
-![A snapshot of the GUI with the static flow configurations](docs/gui_snapshot.png)
+![A snapshot of the GUI with the static flow configurations](docs/sr4p_0.2.x_20261228_113006.png)
 
 This is a view of the multi\_static\_flow from the sr\_insects repository, rendered
 by version 0.1.1
