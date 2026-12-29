@@ -933,6 +933,71 @@ fn test_queue_name_expands_python_aliases() {
 }
 
 #[test]
+fn generated_queue_names_include_dotted_group_without_changing_default_group_names() {
+    let user = std::env::var("USER").unwrap_or_else(|_| "unknown".to_string());
+
+    let mut default_group = Config::default();
+    default_group.component = "winnow".to_string();
+    default_group.configname = Some("mirror".to_string());
+    default_group.rand8 = "1234abcd".to_string();
+    default_group
+        .parse_string("broker amqp://feeder@localhost", "mirror.conf")
+        .unwrap();
+    default_group.parse_string("topic mirror.#", "mirror.conf").unwrap();
+
+    assert_eq!(
+        default_group.subscriptions[0].queue.name,
+        format!("q_feeder.winnow.mirror.{}_localhost_1234abcd", user)
+    );
+    assert_eq!(
+        default_group.subscriptions[0].queue.template,
+        "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}"
+    );
+
+    let mut grouped = Config::default();
+    grouped.component = "winnow".to_string();
+    grouped.group_path = "hpc_mirroring/small".to_string();
+    grouped.configname = Some("mirror".to_string());
+    grouped.rand8 = "1234abcd".to_string();
+    grouped.parse_string("broker amqp://feeder@localhost", "mirror.conf").unwrap();
+    grouped.parse_string("topic mirror.#", "mirror.conf").unwrap();
+
+    assert_eq!(
+        grouped.subscriptions[0].queue.name,
+        format!("q_feeder.hpc_mirroring.small.winnow.mirror.{}_localhost_1234abcd", user)
+    );
+    assert_eq!(
+        grouped.subscriptions[0].queue.template,
+        "q_${BROKER_USER}.${CONFIG_GROUP}.${COMPONENT}.${CONFIG}.${QUEUESHARE}"
+    );
+}
+
+#[test]
+fn explicit_queue_name_can_use_config_group_substitution() {
+    let mut config = Config::default();
+    config.component = "winnow".to_string();
+    config.group_path = "hpc_mirroring/small".to_string();
+    config.configname = Some("mirror".to_string());
+    config
+        .parse_string(
+            "queueName q_${BROKER_USER}.${CONFIG_GROUP}.${COMPONENT}.${CONFIG}",
+            "mirror.conf",
+        )
+        .unwrap();
+    config.parse_string("broker amqp://feeder@localhost", "mirror.conf").unwrap();
+    config.parse_string("topic mirror.#", "mirror.conf").unwrap();
+
+    assert_eq!(
+        config.subscriptions[0].queue.name,
+        "q_feeder.hpc_mirroring.small.winnow.mirror"
+    );
+    assert_eq!(
+        config.subscriptions[0].queue.template,
+        "q_${BROKER_USER}.${CONFIG_GROUP}.${COMPONENT}.${CONFIG}"
+    );
+}
+
+#[test]
 fn test_statehost_setting_is_known_before_loading_state() {
     assert_eq!(Config::statehost_override("# statehost off\nstatehost on\n"), Some(true));
     assert_eq!(Config::statehost_override("statehost on\nstatehost off\n"), Some(false));

@@ -26,6 +26,8 @@ use credentials::{Credential, CredentialDb};
 use publisher::Publisher;
 use subscription::{Binding, Subscription};
 
+const DEFAULT_QUEUE_NAME: &str = "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}";
+
 #[derive(Error, Debug)]
 pub enum ConfigError {
     #[error("IO error: {0}")]
@@ -331,6 +333,8 @@ pub struct Config {
     pub instance: Option<u32>,
     pub report_exchange: Option<String>,
     pub queue_name: String,
+    #[serde(skip)]
+    queue_name_configured: bool,
     pub prefetch: u32,
     #[serde(default)]
     pub queue_type: Option<String>,
@@ -489,7 +493,8 @@ impl Default for Config {
             no: None,
             instance: None,
             report_exchange: None,
-            queue_name: "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}".to_string(),
+            queue_name: DEFAULT_QUEUE_NAME.to_string(),
+            queue_name_configured: false,
             prefetch: 25,
             queue_type: None,
             message_count_in_flight_receive_max: default_message_count_in_flight_receive_max(),
@@ -947,6 +952,7 @@ impl Config {
         }
         vars.insert("APPNAME".to_string(), self.appname.clone());
         vars.insert("COMPONENT".to_string(), self.component.clone());
+        vars.insert("CONFIG_GROUP".to_string(), self.config_group_name());
         if let Some(cn) = &self.configname {
             vars.insert("CONFIG".to_string(), cn.clone());
         }
@@ -1136,6 +1142,7 @@ impl Config {
                 "queueName" => {
                     if let Some(ref val) = v {
                         self.queue_name = val.to_string();
+                        self.queue_name_configured = true;
                     }
                     Ok(())
                 }
@@ -1741,6 +1748,7 @@ impl Config {
     fn parse_subscription(&mut self, exchange: Option<String>, topic: Option<String>) {
         if let Some(broker) = &self.broker {
             let resolved_queue_name = self.resolve_queue_name();
+            let queue_template = self.resolved_queue_template();
 
             let mut clean_broker_url = broker.url.clone();
             let _ = clean_broker_url.set_password(None);
@@ -1790,6 +1798,7 @@ impl Config {
                         }
                         sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                         sub.queue.prefetch = self.prefetch;
+                        sub.queue.template = queue_template.clone();
                         sub.queue.queue_type = self.queue_type.clone();
                         sub.queue.message_count_in_flight_receive_max = self.message_count_in_flight_receive_max;
                         sub.queue.declare = self.queue_declare;
@@ -1802,13 +1811,7 @@ impl Config {
 
             if !found {
                 let cred = Credential::new(broker.url.clone());
-                let mut new_sub = Subscription::new(
-                    Some(cred),
-                    resolved_queue_name,
-                    self.queue_name.clone(),
-                    Some(exchange),
-                    topic,
-                );
+                let mut new_sub = Subscription::new(Some(cred), resolved_queue_name, queue_template, Some(exchange), topic);
                 new_sub.queue.expire = self.expire.map(|d| d.as_secs_f64());
                 new_sub.queue.prefetch = self.prefetch;
                 new_sub.queue.queue_type = self.queue_type.clone();
@@ -2009,6 +2012,7 @@ impl Config {
             vars.insert("BROKER_USER".to_string(), "anonymous".to_string());
         }
         vars.insert("COMPONENT".to_string(), self.component.clone());
+        vars.insert("CONFIG_GROUP".to_string(), self.config_group_name());
         // Python's config expansion supports these legacy aliases as well as the
         // canonical Rust-facing names.
         vars.insert("PROGRAM".to_string(), self.component.clone());
@@ -2030,11 +2034,27 @@ impl Config {
         // persisted rand4 value so the expanded queue name remains stable across runs.
         vars.insert("RANDID".to_string(), self.rand4.clone());
 
-        let queue_name = variable_expansion::expand_variables(&self.queue_name, &vars);
+        let queue_name = variable_expansion::expand_variables(&self.resolved_queue_template(), &vars);
         if self.exchange_split_configured && self.exchange_split > 1 {
             format!("{}.{:02}", queue_name, self.exchange_split_index())
         } else {
             queue_name
+        }
+    }
+
+    fn config_group_name(&self) -> String {
+        self.group_path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    fn resolved_queue_template(&self) -> String {
+        if !self.queue_name_configured && self.queue_name == DEFAULT_QUEUE_NAME && !self.group_path.is_empty() {
+            "q_${BROKER_USER}.${CONFIG_GROUP}.${COMPONENT}.${CONFIG}.${QUEUESHARE}".to_string()
+        } else {
+            self.queue_name.clone()
         }
     }
 
@@ -2187,6 +2207,7 @@ impl Config {
         }
         vars.insert("APPNAME".to_string(), self.appname.clone());
         vars.insert("COMPONENT".to_string(), self.component.clone());
+        vars.insert("CONFIG_GROUP".to_string(), self.config_group_name());
         if let Some(cn) = &self.configname {
             vars.insert("CONFIG".to_string(), cn.clone());
         }

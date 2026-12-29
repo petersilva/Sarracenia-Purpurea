@@ -92,6 +92,11 @@ global `~/.config/sr4p/credentials.conf`.
 The status table keeps its existing columns and separates groups with headings.
 Per-flow cache/state files are also stored under the group path. Python `sr3`
 continues to use the default group; named groups are an `sr4p` extension.
+Generated default queue names in named groups include the dotted group path
+between the broker user and component (for example,
+`q_tfeed.hpc_mirroring.small.winnow.mirror...`). The default group's queue
+names are unchanged. Explicit `queueName` templates can use `${CONFIG_GROUP}`
+to include the dotted group path themselves.
 
 ## Partitioned consumers
 
@@ -104,6 +109,27 @@ bindings. It sets the instance count, so do not also declare `instances`.
 Publishers remain responsible for declaring the partition exchanges.
 `sr4p show` displays all resolved shard queues and bindings under the single
 configuration.
+
+## Converting v2 configurations
+
+Without group options, `sr4p convert` keeps its legacy behavior: it reads from
+the sibling `sarra` config tree and writes to the default `sr4p` group. To
+convert files already in the `sr4p` tree, specify a source group; an omitted
+group defaults to `default`:
+
+```sh
+sr4p convert --source-group default --destination-group converted winnow/mirror.conf
+```
+
+To convert in place, use the same group for source and destination and confirm
+the overwrite with `--wololo`:
+
+```sh
+sr4p --wololo convert --source-group default --destination-group default winnow/mirror.conf
+```
+
+For multiple overwrites, also provide `--dangerWillRobinson` with the number
+of files being converted. Named destination groups are an sr4p extension.
 
 # The GUI
 

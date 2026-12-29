@@ -148,6 +148,12 @@ enum Commands {
     Convert {
         /// Configurations to convert (e.g. watch/f40.conf)
         configs: Vec<String>,
+        /// Read from this group in the active sr4p config tree (supplying either group option enables group mode)
+        #[arg(long, value_name = "GROUP")]
+        source_group: Option<String>,
+        /// Write to this group in the active sr4p config tree (defaults to `default` in group mode)
+        #[arg(long, value_name = "GROUP")]
+        destination_group: Option<String>,
     },
     Sanity {},
 }
@@ -1206,7 +1212,7 @@ async fn main() -> Result<()> {
                 let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
 
                 let mut state = if state_dir.join("disabled").exists() {
-                    "stop".to_string()
+                    "disabled".to_string()
                 } else if crashed_count > 0 && running_count == 0 {
                     "crashed".to_string()
                 } else if instances_requested == 0 && running_count == 0 {
@@ -1765,9 +1771,19 @@ async fn main() -> Result<()> {
             }
             res?;
         }
-        Commands::Convert { configs } => {
+        Commands::Convert {
+            configs,
+            source_group,
+            destination_group,
+        } => {
             setup_logging(log_level, None)?;
-            sr4p::config::convert::convert_all(&configs, wololo, danger_will_robinson)?;
+            sr4p::config::convert::convert_all_with_groups(
+                &configs,
+                wololo,
+                danger_will_robinson,
+                source_group.as_deref(),
+                destination_group.as_deref(),
+            )?;
         }
         Commands::Sanity {} => {
             log::warn!("Sanity not implemented");

@@ -61,6 +61,20 @@ so re-worked v02 and v03 postformat manually.
   This is the context for whatever AI is in use.  
 * eventually push to the main repo, so it runs all the available tests.
 
+## Branches
+
+I was originally developing in the main branch.  It was just simpler.
+After the first release:
+
+* started using PR's just for documentation purposes.
+* start using Issues, again just for documentation purpose.
+
+It keeps the work straight in my head, and makes it easier to understand for anyone
+looking, and myself.
+
+
+
+
 ## Incrementing Version
 
 * edit cargo.toml in the root of the tree.
@@ -68,3 +82,15 @@ so re-worked v02 and v03 postformat manually.
 * cargo check --workspace --locked to update cargo.lock.
 * commit both.
 
+## Clean up Rabbitmq
+
+Sometimes flow runs go bad, and you need to clean up the broker.
+
+```
+    adminpw="`awk ' /bunnymaster:.*@localhost/ { sub(/^.*:/,""); sub(/@.*$/,""); print $1; exit }; '  ~/.config/sr4p/credentials.conf`"
+    for q in `rabbitmqadmin -H localhost -u bunnymaster -p ${adminpw} -f tsv list  queues | awk ' (NR==1) {next;} {print $1;};'`
+    do 
+    rabbitmqadmin -H localhost -u bunnymaster -p ${adminpw} delete queue name=${q}
+    done
+
+```

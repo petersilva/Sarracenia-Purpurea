@@ -218,9 +218,14 @@ fn path_cstring(path: &Path) -> Option<CString> {
     CString::new(path.as_os_str().as_bytes()).ok()
 }
 
-fn resolve_poster_config(name: &OsStr) -> Result<PathBuf, String> {
+fn poster_config_argument_under(config_root: &Path, name: &OsStr) -> Result<CString, String> {
+    resolve_poster_config_under(config_root, name)?;
+    CString::new(name.as_bytes()).map_err(|_| "poster config contains NUL".to_string())
+}
+
+fn poster_config_argument(name: &OsStr) -> Result<CString, String> {
     let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
-    resolve_poster_config_under(&PathBuf::from(home).join(".config").join("sr4p"), name)
+    poster_config_argument_under(&PathBuf::from(home).join(".config").join("sr4p"), name)
 }
 
 fn resolve_poster_config_under(config_root: &Path, name: &OsStr) -> Result<PathBuf, String> {
@@ -345,23 +350,13 @@ fn initialize() {
         return;
     };
     state.initialized = true;
-    let config_path = match resolve_poster_config(&config_name) {
-        Ok(path) => path,
+    let config_c = match poster_config_argument(&config_name) {
+        Ok(argument) => argument,
         Err(error) => {
             state.disabled = true;
             eprintln!("sr4p-shim: {error}");
             return;
         }
-    };
-    let Some(config_name) = config_path.file_name() else {
-        state.disabled = true;
-        eprintln!("sr4p-shim: resolved poster config has no basename");
-        return;
-    };
-    let Ok(config_c) = CString::new(config_name.as_bytes()) else {
-        state.disabled = true;
-        eprintln!("sr4p-shim: poster config basename contains NUL");
-        return;
     };
     shim_debug("loading poster ABI");
     let Some(api) = poster_api() else {
@@ -1998,6 +1993,8 @@ mod tests {
             resolve_poster_config_under(&root, OsStr::new("hpc_mirroring/small/post/shim.conf")).unwrap(),
             std::fs::canonicalize(grouped_config).unwrap()
         );
+        let grouped_argument = poster_config_argument_under(&root, OsStr::new("hpc_mirroring/small/post/shim.conf")).unwrap();
+        assert_eq!(grouped_argument.to_bytes(), b"hpc_mirroring/small/post/shim.conf");
         assert!(resolve_poster_config_under(&root, OsStr::new("../shim.conf")).is_err());
         assert!(resolve_poster_config_under(&root, OsStr::new("/etc/shim.conf")).is_err());
         assert!(resolve_poster_config_under(&root, OsStr::new("missing.conf")).is_err());

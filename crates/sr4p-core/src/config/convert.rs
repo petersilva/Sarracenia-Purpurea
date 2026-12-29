@@ -12,6 +12,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 
@@ -603,45 +604,160 @@ pub fn v2_config_dir(v3_dir: &Path) -> PathBuf {
 
 /// Convert a single configuration. Returns true if a file was written.
 pub fn convert_one(cfg: &str, overwrite: bool) -> Result<bool> {
-    let component = cfg.split('/').next().unwrap_or(cfg);
-
     let base_v3 = paths::get_user_config_dir();
     let base_v2 = v2_config_dir(&base_v3);
+    convert_one_between_roots(cfg, overwrite, &base_v2, &base_v3)
+}
 
-    let (v2_path, v3_path) = if base_v2.join(cfg).exists() {
-        (base_v2.join(cfg), base_v3.join(cfg))
-    } else if base_v2.join(format!("{}.conf", cfg)).exists() {
-        (base_v2.join(format!("{}.conf", cfg)), base_v3.join(format!("{}.conf", cfg)))
-    } else if base_v2.join(format!("{}.inc", cfg)).exists() {
-        (base_v2.join(format!("{}.inc", cfg)), base_v3.join(format!("{}.inc", cfg)))
-    } else {
+/// Convert between named config groups. If either group is supplied, an omitted
+/// group means the legacy/default group. With neither supplied, preserve the
+/// original sibling-`sarra` to default-group behavior.
+pub fn convert_one_with_groups(
+    cfg: &str,
+    overwrite: bool,
+    source_group: Option<&str>,
+    destination_group: Option<&str>,
+) -> Result<bool> {
+    let config_root = paths::get_user_config_dir();
+    if source_group.is_none() && destination_group.is_none() {
+        return convert_one(cfg, overwrite);
+    }
+
+    let source_group = source_group.unwrap_or("default");
+    let destination_group = destination_group.unwrap_or("default");
+    let source_root = group_root(&config_root, source_group)?;
+    let destination_root = group_root(&config_root, destination_group)?;
+    convert_one_between_roots(cfg, overwrite, &source_root, &destination_root)
+}
+
+fn group_root(config_root: &Path, group: &str) -> Result<PathBuf> {
+    if group == "default" {
+        return Ok(config_root.to_path_buf());
+    }
+    let path = Path::new(group);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        anyhow::bail!("invalid config group path: {}", group);
+    }
+    Ok(config_root.join(path))
+}
+
+fn convert_one_between_roots(cfg: &str, overwrite: bool, source_root: &Path, destination_root: &Path) -> Result<bool> {
+    let relative_path = Path::new(cfg);
+    if relative_path.is_absolute()
+        || relative_path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        anyhow::bail!("configuration path must be relative to its group: {}", cfg);
+    }
+
+    let mut candidates = vec![relative_path.to_path_buf()];
+    candidates.push(PathBuf::from(format!("{}.conf", cfg)));
+    candidates.push(PathBuf::from(format!("{}.inc", cfg)));
+    let Some(relative_path) = candidates.into_iter().find(|candidate| source_root.join(candidate).is_file()) else {
         log::error!("Invalid config {}", cfg);
         return Ok(false);
     };
+    let source_path = source_root.join(&relative_path);
+    let destination_path = destination_root.join(&relative_path);
 
-    let dest_dir = base_v3.join(component);
-    if !dest_dir.is_dir() {
-        fs::create_dir_all(&dest_dir).with_context(|| format!("creating {}", dest_dir.display()))?;
-    }
-
-    if overwrite {
-        log::warn!("Wololo!");
-    } else if v3_path.exists() {
-        log::error!("{}/{} already exists in v3. To overwrite, use --wololo", component, cfg);
+    if !overwrite && destination_path.exists() {
+        log::error!(
+            "{} already exists at the destination. To overwrite, use --wololo",
+            destination_path.display()
+        );
         return Ok(false);
     }
 
-    let input = fs::read_to_string(&v2_path).with_context(|| format!("reading {}", v2_path.display()))?;
+    let input = fs::read_to_string(&source_path).with_context(|| format!("reading {}", source_path.display()))?;
     let output = convert_text(cfg, &input);
-    fs::write(&v3_path, output).with_context(|| format!("writing {}", v3_path.display()))?;
+    let destination_dir = destination_path
+        .parent()
+        .context("configuration destination has no parent directory")?;
+    fs::create_dir_all(destination_dir).with_context(|| format!("creating {}", destination_dir.display()))?;
 
-    log::info!("wrote conversion from v2 {} to sr3", cfg);
+    if overwrite {
+        log::warn!("Wololo!");
+    }
+    write_converted_atomically(&destination_path, output.as_bytes())?;
+
+    log::info!(
+        "wrote converted configuration from {} to {}",
+        source_path.display(),
+        destination_path.display()
+    );
     Ok(true)
+}
+
+fn write_converted_atomically(destination: &Path, contents: &[u8]) -> Result<()> {
+    static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = destination
+        .parent()
+        .context("configuration destination has no parent directory")?;
+    let file_name = destination
+        .file_name()
+        .context("configuration destination has no file name")?
+        .to_string_lossy();
+    let temp_path = parent.join(format!(
+        ".{}.sr4p-convert-{}-{}.tmp",
+        file_name,
+        std::process::id(),
+        TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let existing_permissions = fs::metadata(destination).ok().map(|metadata| metadata.permissions());
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .with_context(|| format!("creating {}", temp_path.display()))?;
+    let result = (|| -> Result<()> {
+        file.write_all(contents)
+            .with_context(|| format!("writing {}", temp_path.display()))?;
+        if let Some(permissions) = existing_permissions {
+            fs::set_permissions(&temp_path, permissions)
+                .with_context(|| format!("preserving permissions for {}", destination.display()))?;
+        }
+        file.sync_all().with_context(|| format!("syncing {}", temp_path.display()))?;
+        drop(file);
+        fs::rename(&temp_path, destination).with_context(|| format!("replacing {}", destination.display()))?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
 }
 
 /// Convert every requested configuration.
 pub fn convert_all(configs: &[String], overwrite: bool, danger_count: usize) -> Result<()> {
-    println!("v2_config: {:?}", configs);
+    convert_all_with_groups(configs, overwrite, danger_count, None, None)
+}
+
+pub fn convert_all_with_groups(
+    configs: &[String],
+    overwrite: bool,
+    danger_count: usize,
+    source_group: Option<&str>,
+    destination_group: Option<&str>,
+) -> Result<()> {
+    if source_group.is_none() && destination_group.is_none() {
+        println!("v2_config: {:?}", configs);
+    } else {
+        println!(
+            "converting group {:?} to group {:?}: {:?}",
+            source_group.unwrap_or("default"),
+            destination_group.unwrap_or("default"),
+            configs
+        );
+    }
     if configs.is_empty() {
         println!("need to specify what to convert from v2");
         return Ok(());
@@ -654,7 +770,7 @@ pub fn convert_all(configs: &[String], overwrite: bool, danger_count: usize) -> 
     }
 
     for cfg in configs {
-        convert_one(cfg, overwrite)?;
+        convert_one_with_groups(cfg, overwrite, source_group, destination_group)?;
     }
     Ok(())
 }
@@ -662,6 +778,7 @@ pub fn convert_all(configs: &[String], overwrite: bool, danger_count: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempdir;
 
     #[test]
     fn header_watch() {
@@ -687,5 +804,50 @@ mod tests {
     fn date_patterns() {
         let out = convert_text("watch/x.conf", "path ${YYYY}/${MM}/${DD}\n");
         assert!(out.contains("path ${%Y}/${%m}/${%d}\n"));
+    }
+
+    #[test]
+    fn group_roots_map_default_and_named_groups_safely() {
+        let config_root = tempdir().unwrap();
+        assert_eq!(group_root(config_root.path(), "default").unwrap(), config_root.path());
+        assert_eq!(
+            group_root(config_root.path(), "converted/nested").unwrap(),
+            config_root.path().join("converted/nested")
+        );
+        assert!(group_root(config_root.path(), "../outside").is_err());
+        assert!(group_root(config_root.path(), "/outside").is_err());
+    }
+
+    #[test]
+    fn group_conversion_reads_source_and_writes_to_destination_group() {
+        let config_root = tempdir().unwrap();
+        let source_root = config_root.path();
+        let destination_root = config_root.path().join("converted");
+        let source = source_root.join("winnow/mirror.conf");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "sum s\n").unwrap();
+
+        assert!(convert_one_between_roots("winnow/mirror.conf", false, source_root, &destination_root).unwrap());
+
+        assert_eq!(fs::read_to_string(&source).unwrap(), "sum s\n");
+        let converted = fs::read_to_string(destination_root.join("winnow/mirror.conf")).unwrap();
+        assert!(converted.starts_with("# created by: sr3 convert winnow/mirror.conf\n"));
+        assert!(converted.contains("identity sha512\n"));
+    }
+
+    #[test]
+    fn in_place_conversion_requires_overwrite_and_replaces_atomically() {
+        let config_root = tempdir().unwrap();
+        let source = config_root.path().join("winnow/mirror.conf");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "sum s\n").unwrap();
+
+        assert!(!convert_one_between_roots("winnow/mirror.conf", false, config_root.path(), config_root.path()).unwrap());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "sum s\n");
+
+        assert!(convert_one_between_roots("winnow/mirror.conf", true, config_root.path(), config_root.path()).unwrap());
+        let converted = fs::read_to_string(source).unwrap();
+        assert!(converted.starts_with("# created by: sr3 convert winnow/mirror.conf\n"));
+        assert!(converted.contains("identity sha512\n"));
     }
 }
