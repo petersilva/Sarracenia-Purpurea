@@ -267,6 +267,38 @@ struct DeclarationPlan {
     admin_exchanges: Vec<(String, sr4p::broker::Broker, std::time::Duration)>,
 }
 
+fn find_disabled_declaration_configs(loaded_configs: &[(String, String, Config)]) -> Vec<String> {
+    let mut disabled_configs = std::collections::HashSet::new();
+    for (config_file, component, config) in loaded_configs {
+        let config_name = config.configname.as_deref().unwrap_or("unknown");
+        let state_dir = paths::get_config_state_dir(config.host_dir.as_deref(), &config.group_path, component, config_name);
+        if state_dir.join("disabled").exists() {
+            disabled_configs.insert(config_file.clone());
+        }
+    }
+
+    let mut disabled_configs: Vec<_> = disabled_configs.into_iter().collect();
+    disabled_configs.sort();
+    disabled_configs
+}
+
+fn disabled_declaration_plan(loaded_configs: &[(String, String, Config)]) -> Option<DeclarationPlan> {
+    let disabled_configs = find_disabled_declaration_configs(loaded_configs);
+    if disabled_configs.is_empty() {
+        return None;
+    }
+
+    for config_file in &disabled_configs {
+        log::error!("Config {} is disabled. It must be enabled before declaring.", config_file);
+    }
+    log::error!("No configs have been declared due to disabled configurations.");
+    Some(DeclarationPlan {
+        loaded_configs: Vec::new(),
+        users: Vec::new(),
+        admin_exchanges: Vec::new(),
+    })
+}
+
 fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Result<DeclarationPlan> {
     let configs = resolve_patterns(config_patterns.to_vec(), "subscribe");
     if configs.is_empty() && !config_patterns.is_empty() {
@@ -296,6 +328,12 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
                 .map_err(|e| anyhow::anyhow!("Failed to finalize {}: {}", config_file, e))?;
             loaded_configs.push((config_file.clone(), component, config));
         }
+    }
+
+    // Match sr3: if any selected flow is disabled, do not declare anything,
+    // including users and exchanges shared with enabled flows.
+    if let Some(plan) = disabled_declaration_plan(&loaded_configs) {
+        return Ok(plan);
     }
 
     // `declare --users` is also used during host setup before any flow configs
@@ -1832,6 +1870,39 @@ async fn post_positions(
         .save_positions(positions)
         .await
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_config_blocks_declaration_and_duplicate_shards_are_deduplicated() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let host_dir = temp_dir.path().to_string_lossy().to_string();
+        let mut config = Config::new();
+        config.host_dir = Some(host_dir);
+        config.group_path = "hpc_mirroring".to_string();
+        config.configname = Some("mirror".to_string());
+
+        let config_file = "/configs/hpc_mirroring/watch/mirror.conf".to_string();
+        let loaded_configs = vec![
+            (config_file.clone(), "watch".to_string(), config.clone()),
+            (config_file.clone(), "watch".to_string(), config.clone()),
+        ];
+
+        assert!(disabled_declaration_plan(&loaded_configs).is_none());
+
+        let state_dir = paths::get_config_state_dir(config.host_dir.as_deref(), &config.group_path, "watch", "mirror");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::File::create(state_dir.join("disabled")).unwrap();
+
+        assert_eq!(find_disabled_declaration_configs(&loaded_configs), vec![config_file.clone()]);
+        let plan = disabled_declaration_plan(&loaded_configs).unwrap();
+        assert!(plan.loaded_configs.is_empty());
+        assert!(plan.users.is_empty());
+        assert!(plan.admin_exchanges.is_empty());
+    }
 }
 
 #[derive(serde::Deserialize)]
