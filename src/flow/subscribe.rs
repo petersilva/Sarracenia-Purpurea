@@ -730,26 +730,28 @@ impl Flow for SubscribeFlow {
                 continue;
             }
 
-            log::info!(
-                "Connecting to broker for standalone queue deletion: {}",
-                redact_url(&broker_url)
-            );
-            if let Ok(mut moth) = MothFactory::new_with_timeout(&broker, false, self.base.config.timeout).await {
-                for q_name in queues {
-                    if !deleted_queues.contains(&q_name) {
-                        if last_log_time.elapsed().as_secs() >= 10 {
-                            log::info!("Deleting queue: {}", q_name);
-                            last_log_time = std::time::Instant::now();
-                        }
+            for q_name in queues {
+                if deleted_queues.contains(&q_name) {
+                    continue;
+                }
+                log::info!(
+                    "Connecting to broker for standalone queue deletion: {}",
+                    redact_url(&broker_url)
+                );
+                match MothFactory::new_with_timeout(&broker, false, self.base.config.timeout).await {
+                    Ok(mut moth) => {
+                        log::info!("Deleting queue: {}", q_name);
                         match moth.delete_queue(&q_name).await {
                             Ok(_) => {
+                                log::info!("Deleted queue: {}", q_name);
                                 deleted_queues.insert(q_name);
                             }
                             Err(e) => log::warn!("Failed to delete queue {}: {}", q_name, e),
                         }
+                        let _ = moth.close().await;
                     }
+                    Err(e) => log::warn!("Failed to connect to delete queue {}: {}", q_name, e),
                 }
-                let _ = moth.close().await;
             }
         }
 

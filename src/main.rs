@@ -305,9 +305,7 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         anyhow::bail!("No configuration files matched the declaration request.");
     }
 
-    // Resolve each config once per shard. All declaration passes and retries
-    // use these snapshots, including their queue names and persisted identifiers.
-    let mut loaded_configs = Vec::with_capacity(configs.len());
+    let mut base_configs = Vec::with_capacity(configs.len());
     for config_file in &configs {
         let component = detect_component(config_file);
         let mut config = Config::new();
@@ -315,11 +313,31 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
         config
             .load(config_file)
             .map_err(|e| anyhow::anyhow!("Failed to load {}: {}", config_file, e))?;
+        base_configs.push((config_file.clone(), component, config));
+    }
 
+    // Match sr3: disabled configs prevent the entire declaration operation.
+    // Check before seeding split state so this early exit has no state writes.
+    if let Some(plan) = disabled_declaration_plan(&base_configs) {
+        return Ok(plan);
+    }
+
+    // Resolve each config once per shard. All declaration passes and retries
+    // use these snapshots, including their queue names and persisted identifiers.
+    let mut loaded_configs = Vec::with_capacity(configs.len());
+    for (config_file, component, mut config) in base_configs {
         if config.exchange_split > 1 {
             let split_count = config.exchange_split;
+            // Seed the shared persisted identity before loading shards. Otherwise each
+            // shard can mint a different RANDID before any one of them saves state.
+            config
+                .finalize()
+                .map_err(|e| anyhow::anyhow!("Failed to finalize {}: {}", config_file, e))?;
+            config
+                .save_state()
+                .map_err(|e| anyhow::anyhow!("Failed to save shared shard state for {}: {}", config_file, e))?;
             for instance in 1..=split_count {
-                let shard_config = load_config_shard(config_file, &component, instance)?;
+                let shard_config = load_config_shard(&config_file, &component, instance)?;
                 loaded_configs.push((config_file.clone(), component.clone(), shard_config));
             }
         } else {
@@ -328,12 +346,6 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
                 .map_err(|e| anyhow::anyhow!("Failed to finalize {}: {}", config_file, e))?;
             loaded_configs.push((config_file.clone(), component, config));
         }
-    }
-
-    // Match sr3: if any selected flow is disabled, do not declare anything,
-    // including users and exchanges shared with enabled flows.
-    if let Some(plan) = disabled_declaration_plan(&loaded_configs) {
-        return Ok(plan);
     }
 
     // `declare --users` is also used during host setup before any flow configs
@@ -449,6 +461,19 @@ fn load_config_shard(config_file: &str, component: &str, instance: u32) -> Resul
         .finalize()
         .map_err(|error| anyhow::anyhow!("Failed to finalize shard {} of {}: {}", instance, config_file, error))?;
     Ok(config)
+}
+
+fn append_exchange_split_cleanup_subscriptions(
+    config: &mut Config,
+    mut load_shard: impl FnMut(u32) -> Result<Config>,
+) -> Result<()> {
+    let mut shard_subscriptions = Vec::new();
+    for instance in 2..=config.exchange_split {
+        let shard = load_shard(instance)?;
+        shard_subscriptions.extend(shard.subscriptions);
+    }
+    config.subscriptions.extend(shard_subscriptions);
+    Ok(())
 }
 
 async fn declare_until_success(config_patterns: Vec<String>, declare_users: bool) -> Result<()> {
@@ -636,6 +661,20 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     config.apply_component_defaults(&comp);
     let config_loaded = config.load(config_file).is_ok() && config.finalize().is_ok();
 
+    if config_loaded && config.exchange_split > 1 {
+        // The base config resolves to shard .00. Load the remaining shards so
+        // cleanup sees every shard-specific queue, not just the first one.
+        if let Err(error) =
+            append_exchange_split_cleanup_subscriptions(&mut config, |instance| load_config_shard(config_file, &comp, instance))
+        {
+            log::error!(
+                "Failed to load exchangeSplit shards of {} for cleanup: {:#}",
+                config_file,
+                error
+            );
+        }
+    }
+
     let config_name = if config_loaded {
         config.configname.clone()
     } else {
@@ -678,28 +717,38 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         }
     }
 
-    let mut stopped_count = 0;
+    let mut stop_targets = Vec::new();
     let instances = if config_loaded { config.instances } else { 1 };
     for i in 1..=100 {
         if let Some(pid_file) =
             paths::find_grouped_pid_filename(config.host_dir.as_deref(), &group_path, &comp, config_name.as_deref(), i)
         {
-            if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
-                if let Ok(pid) = pid_str.trim().parse::<i32>() {
-                    if is_process_running(pid) {
-                        unsafe {
-                            libc::kill(pid, libc::SIGTERM);
-                        }
-                        stopped_count += 1;
-                    }
-                }
+            let pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|pid_str| pid_str.trim().parse::<i32>().ok());
+            if let Some(pid) = pid.filter(|pid| is_process_running(*pid)) {
+                stop_targets.push(StopTarget {
+                    pid,
+                    pid_file: Some(pid_file),
+                });
+            } else {
+                let _ = std::fs::remove_file(pid_file);
             }
-            let _ = std::fs::remove_file(pid_file);
         } else if i > instances {
             break;
         }
     }
+    let stopped_count = stop_targets.len();
     if stopped_count > 0 {
+        stop_instances(
+            &stop_targets,
+            is_process_running,
+            |pid, signal| unsafe {
+                libc::kill(pid, signal);
+            },
+            |duration| tokio::time::sleep(duration),
+        )
+        .await;
         println!("Stopped {} instance(s) of {}.", stopped_count, config_file);
     }
 
@@ -1877,6 +1926,43 @@ mod declaration_tests {
     use super::*;
 
     #[test]
+    fn exchange_split_declaration_uses_one_persisted_queue_identity_for_all_shards() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let config_dir = temp_dir.path().join("winnow");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config_name = format!("split_test_{}", temp_dir.path().file_name().unwrap().to_string_lossy());
+        let config_file = config_dir.join(format!("{}.conf", config_name));
+        std::fs::write(&config_file, "broker amqp://tfeed@localhost/\nexchangeSplit 5\nsubtopic #\n").unwrap();
+
+        let plan = prepare_declaration(&[config_file.to_string_lossy().to_string()], false).unwrap();
+        assert_eq!(plan.loaded_configs.len(), 5);
+        let first = &plan.loaded_configs[0].2;
+        let first_rand8 = &first.rand8;
+        let queue_names: Vec<_> = plan
+            .loaded_configs
+            .iter()
+            .map(|(_, _, config)| {
+                assert_eq!(&config.rand8, first_rand8);
+                config.subscriptions[0].queue.name.clone()
+            })
+            .collect();
+        assert!(queue_names[0].ends_with(".00"));
+        assert!(queue_names[1].ends_with(".01"));
+        assert!(queue_names[2].ends_with(".02"));
+        assert!(queue_names[3].ends_with(".03"));
+        assert!(queue_names[4].ends_with(".04"));
+
+        let state_dir = paths::get_config_state_dir(
+            first.host_dir.as_deref(),
+            &first.group_path,
+            "winnow",
+            first.configname.as_deref().unwrap_or(&config_name),
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(state_dir);
+    }
+
+    #[test]
     fn disabled_config_blocks_declaration_and_duplicate_shards_are_deduplicated() {
         let temp_dir = tempfile::tempdir().unwrap();
         let host_dir = temp_dir.path().to_string_lossy().to_string();
@@ -1902,6 +1988,47 @@ mod declaration_tests {
         assert!(plan.loaded_configs.is_empty());
         assert!(plan.users.is_empty());
         assert!(plan.admin_exchanges.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_subscriptions_include_each_exchange_split_shard() {
+        let mut config = Config::new();
+        config.exchange_split = 5;
+        config.subscriptions.push(sr4p::config::subscription::Subscription::new(
+            None,
+            "queue.00".to_string(),
+            "queue".to_string(),
+            Some("exchange00".to_string()),
+            "#".to_string(),
+        ));
+
+        let mut loaded_shards = Vec::new();
+        append_exchange_split_cleanup_subscriptions(&mut config, |instance| {
+            loaded_shards.push(instance);
+            let mut shard = Config::new();
+            shard.subscriptions.push(sr4p::config::subscription::Subscription::new(
+                None,
+                format!("queue.{:02}", instance - 1),
+                "queue".to_string(),
+                Some(format!("exchange{:02}", instance - 1)),
+                "#".to_string(),
+            ));
+            Ok(shard)
+        })
+        .unwrap();
+
+        let queue_names: Vec<_> = config
+            .subscriptions
+            .iter()
+            .map(|subscription| subscription.queue.name.as_str())
+            .collect();
+        assert_eq!(loaded_shards, vec![2, 3, 4, 5]);
+        assert_eq!(queue_names, vec!["queue.00", "queue.01", "queue.02", "queue.03", "queue.04"]);
     }
 }
 
