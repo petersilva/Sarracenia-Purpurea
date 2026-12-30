@@ -1349,7 +1349,14 @@ pub trait Flow: Send + Sync {
                         crate::info!("flow posting message: rel_path: \"{}\" {:?}", m_copy.rel_path, m_copy);
                     }
                     Err(e) => {
-                        crate::error!("POST: failed to publish to {}: {}", redact_url(&p.broker.redacted()), e);
+                        crate::error!(
+                            "POST: failed to publish via publisher[{}] to {} for {}/{}: {}",
+                            idx + 1,
+                            redact_url(&p.broker.redacted()),
+                            redact_url(&m_copy.base_url),
+                            m_copy.rel_path,
+                            e
+                        );
                         failed_indices.push(idx);
                     }
                 }
