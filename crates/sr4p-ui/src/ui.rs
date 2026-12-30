@@ -1281,6 +1281,8 @@ pub struct MyApp {
     pub backend: Arc<dyn IoBackend + Send + Sync>,
     #[cfg(target_arch = "wasm32")]
     pub backend: Arc<dyn IoBackend>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_snapshot_path: Option<std::path::PathBuf>,
     pub async_load_result: Arc<std::sync::Mutex<Option<Result<(String, String, String, String, ConfigWindowMode), String>>>>,
     pub async_save_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     pub async_log_result: Arc<std::sync::Mutex<Option<Result<(String, Vec<String>), String>>>>,
@@ -1313,6 +1315,7 @@ impl MyApp {
             status_refresh_interval_secs: DEFAULT_STATUS_REFRESH_INTERVAL_SECS,
             last_status_refresh_time: None,
             backend,
+            pending_snapshot_path: None,
             async_load_result: Arc::new(std::sync::Mutex::new(None)),
             async_save_result: Arc::new(std::sync::Mutex::new(None)),
             async_log_result: Arc::new(std::sync::Mutex::new(None)),
@@ -2546,8 +2549,46 @@ fn find_non_overlapping_label_rect(base: egui::Rect, occupied: &[egui::Rect], st
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn default_snapshot_path() -> Result<std::path::PathBuf, String> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let filename = format!("sr4p_snapshot_{}_{:09}.png", timestamp.as_secs(), timestamp.subsec_nanos());
+    Ok(std::env::current_dir().map_err(|error| error.to_string())?.join(filename))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_window_snapshot(screenshot: &egui::ColorImage, path: &std::path::Path) -> Result<(), String> {
+    let pixels = screenshot.pixels.iter().flat_map(|color| color.to_array()).collect();
+    let rgba = image::RgbaImage::from_raw(screenshot.size[0] as u32, screenshot.size[1] as u32, pixels)
+        .ok_or_else(|| "could not encode screenshot pixels".to_string())?;
+
+    rgba.save_with_format(&path, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 impl eframe::App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let screenshot = ctx.input(|input| {
+                input.raw.events.iter().find_map(|event| match event {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(screenshot) = screenshot {
+                if let Some(path) = self.pending_snapshot_path.take() {
+                    self.save_status = Some(match save_window_snapshot(&screenshot, &path) {
+                        Ok(()) => format!("Snapshot saved: {}", path.display()),
+                        Err(error) => format!("Snapshot failed: {}", error),
+                    });
+                }
+            }
+        }
+
         #[cfg(not(target_arch = "wasm32"))]
         let status_refresh_now = ctx.input(|i| i.time);
         #[cfg(not(target_arch = "wasm32"))]
@@ -2651,6 +2692,39 @@ impl eframe::App for MyApp {
                     );
                     save_layout = true;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if ui
+                    .button("Snapshot")
+                    .on_hover_text("Save a PNG snapshot of the whole window")
+                    .clicked()
+                {
+                    match default_snapshot_path() {
+                        Ok(default_path) => {
+                            let default_directory = default_path.parent().unwrap_or(std::path::Path::new("."));
+                            let default_name = default_path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("sr4p_snapshot.png");
+                            if let Some(mut path) = rfd::FileDialog::new()
+                                .set_title("Save sr4p window snapshot")
+                                .set_directory(default_directory)
+                                .set_file_name(default_name)
+                                .add_filter("PNG image", &["png"])
+                                .save_file()
+                            {
+                                if path
+                                    .extension()
+                                    .map_or(true, |extension| !extension.eq_ignore_ascii_case("png"))
+                                {
+                                    path.set_extension("png");
+                                }
+                                self.pending_snapshot_path = Some(path);
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+                            }
+                        }
+                        Err(error) => self.save_status = Some(format!("Snapshot failed: {}", error)),
+                    }
+                }
                 let show_storage_response = ui
                     .checkbox(&mut self.show_storage, "Show Storage")
                     .on_hover_text("Hide storage cylinders and their vectors; keep broker/post_broker vectors visible");
@@ -2673,6 +2747,11 @@ impl eframe::App for MyApp {
                     );
                 });
             });
+
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(status) = self.save_status.as_deref().filter(|status| status.starts_with("Snapshot ")) {
+                ui.label(status);
+            }
 
             #[cfg(not(target_arch = "wasm32"))]
             ui.horizontal(|ui| {
