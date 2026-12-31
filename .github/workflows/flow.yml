@@ -85,7 +85,7 @@ jobs:
        # sr_insects have never been ported to sr4p and are still Python-era. Enabling them here
        # yields failures that are unported harness, not sr4p regressions. Do not uncomment them
        # to "complete" the matrix.
-       which_test: [ static_flow, flakey_broker, dynamic_flow, restart_server, multi_static_flow ]
+       which_test: [ static_flow, no_mirror, flakey_broker, dynamic_flow, restart_server, multi_static_flow, partitioned_flow ]
        osver: [ "ubuntu-26.04", "ubuntu-24.04" ]
        # Run OPTION: which protocol the ${MQP}:// configs use. Widen to
        # [ amqp, mqtt ] to exercise both. Deliberately independent of whether
