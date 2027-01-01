@@ -725,6 +725,35 @@ fn log_cleanup_refused_for_running(config_file: &str) {
     log::error!("Cannot cleanup {} while it is running. Stop it first.", config_file);
 }
 
+fn clear_declared_flow_state(state_dir: &std::path::Path) -> bool {
+    let mut metadata_removed = true;
+    for file_name in ["instances_expected", "subscriptions.json", ".state.json"] {
+        let path = state_dir.join(file_name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => sr4p::info!("Removed {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log::error!("Failed to remove {}: {}", path.display(), error);
+                metadata_removed = false;
+            }
+        }
+    }
+
+    if metadata_removed {
+        let marker = state_dir.join(sr4p::config::state::DECLARED_STATE_FILE);
+        match std::fs::remove_file(&marker) {
+            Ok(()) => sr4p::info!("Removed {}", marker.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log::error!("Failed to remove {}: {}", marker.display(), error);
+                metadata_removed = false;
+            }
+        }
+    }
+
+    metadata_removed
+}
+
 async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     let comp = detect_component(config_file);
     let mut config = Config::new();
@@ -813,67 +842,58 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     for pid_file in stale_pid_files {
         let _ = std::fs::remove_file(pid_file);
     }
-
-    let state_file = state_dir.join("instances_expected");
-    if state_file.exists() {
-        let _ = std::fs::remove_file(state_file);
-    }
-
-    let subscriptions_json = state_dir.join("subscriptions.json");
-    if subscriptions_json.exists() {
-        if let Err(e) = std::fs::remove_file(&subscriptions_json) {
-            log::error!("Failed to remove {}: {}", subscriptions_json.display(), e);
-        } else {
-            sr4p::info!("Removed {}", subscriptions_json.display());
-        }
-    }
-
-    let dot_state_json = state_dir.join(".state.json");
-    if dot_state_json.exists() {
-        if let Err(e) = std::fs::remove_file(&dot_state_json) {
-            log::error!("Failed to remove {}: {}", dot_state_json.display(), e);
-        } else {
-            sr4p::info!("Removed {}", dot_state_json.display());
-        }
-    }
-
+    let mut broker_cleanup_succeeded = false;
     if config_loaded {
         match comp.as_str() {
-            "sender" => {
-                let mut flow = match SenderFlow::new(config) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        log::error!("cannot clean up {}: {:#}", config_file, e);
-                        return None;
-                    }
-                };
-                if let Err(e) = flow.connect_full(false, false).await {
-                    log::warn!("Failed to connect for cleanup of {}: {}", config_file, e);
-                } else {
-                    if let Err(e) = flow.cleanup().await {
-                        log::error!("Failed to cleanup broker resources for {}: {}", config_file, e);
+            "sender" => match SenderFlow::new(config) {
+                Ok(mut flow) => {
+                    if let Err(e) = flow.connect_full(false, false).await {
+                        log::warn!("Failed to connect for cleanup of {}: {}", config_file, e);
+                    } else {
+                        match flow.cleanup().await {
+                            Ok(()) => broker_cleanup_succeeded = true,
+                            Err(e) => log::error!("Failed to cleanup broker resources for {}: {}", config_file, e),
+                        }
                     }
                     let _ = flow.shutdown().await;
                 }
-            }
-            _ => {
-                let mut flow = match SubscribeFlow::new(config) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        log::error!("cannot clean up {}: {:#}", config_file, e);
-                        return None;
-                    }
-                };
-                if let Err(e) = flow.connect_full(false, false).await {
-                    log::warn!("Failed to connect for cleanup of {}: {}", config_file, e);
-                } else {
-                    if let Err(e) = flow.cleanup().await {
-                        log::error!("Failed to cleanup broker resources for {}: {}", config_file, e);
+                Err(e) => log::error!("cannot clean up {}: {:#}", config_file, e),
+            },
+            _ => match SubscribeFlow::new(config) {
+                Ok(mut flow) => {
+                    if let Err(e) = flow.connect_full(false, false).await {
+                        log::warn!("Failed to connect for cleanup of {}: {}", config_file, e);
+                    } else {
+                        match flow.cleanup().await {
+                            Ok(()) => broker_cleanup_succeeded = true,
+                            Err(e) => log::error!("Failed to cleanup broker resources for {}: {}", config_file, e),
+                        }
                     }
                     let _ = flow.shutdown().await;
                 }
-            }
+                Err(e) => log::error!("cannot clean up {}: {:#}", config_file, e),
+            },
         }
+    }
+
+    let retry_queues_cleaned = match sr4p::flow::flowcb::retry::cleanup_queue_files(&state_dir) {
+        Ok(removed) => {
+            if removed > 0 {
+                sr4p::info!("Abandoned and removed {} retry queue file(s) for {}.", removed, config_file);
+            }
+            true
+        }
+        Err(e) => {
+            log::error!("Failed to remove retry queues for {}: {:#}", config_file, e);
+            false
+        }
+    };
+
+    // Keep the declaration marker and manifests if broker cleanup failed. In
+    // that case status should continue to report the configuration as stopped,
+    // and a later cleanup still needs the persisted subscription details.
+    if broker_cleanup_succeeded && retry_queues_cleaned {
+        clear_declared_flow_state(&state_dir);
     }
 
     Some(state_dir)
@@ -1373,13 +1393,7 @@ async fn main() -> Result<()> {
                     }
                 }
 
-                let state_exists = if state_dir.exists() {
-                    std::fs::read_dir(&state_dir)
-                        .map(|mut entries| entries.next().is_some())
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
+                let has_declared_state = sr4p::config::state::has_declared_state(&state_dir);
 
                 let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
 
@@ -1390,10 +1404,10 @@ async fn main() -> Result<()> {
                 } else if instances_requested == 0 && running_count == 0 {
                     if is_interactive {
                         "inte".to_string()
-                    } else if state_exists {
+                    } else if has_declared_state {
                         "stop".to_string()
                     } else {
-                        "new".to_string()
+                        "clean".to_string()
                     }
                 } else if running_count == 0 {
                     if is_interactive {
@@ -2114,6 +2128,46 @@ mod cleanup_tests {
 
         assert!(pids.contains(&(std::process::id() as i32)));
         assert!(pid_file.exists(), "detection must not remove the pid file");
+    }
+
+    #[test]
+    fn status_ignores_unrelated_files_when_detecting_declared_state() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        std::fs::write(temp_dir.path().join("flow.log"), "log").unwrap();
+        std::fs::write(temp_dir.path().join("metrics.json"), "{}").unwrap();
+
+        assert!(!sr4p::config::state::has_declared_state(temp_dir.path()));
+
+        std::fs::write(temp_dir.path().join(sr4p::config::state::DECLARED_STATE_FILE), "").unwrap();
+        assert!(sr4p::config::state::has_declared_state(temp_dir.path()));
+    }
+
+    #[test]
+    fn status_recognizes_legacy_state_manifests() {
+        let temp_dir = tempfile::tempdir().unwrap();
+
+        std::fs::write(temp_dir.path().join("subscriptions.json"), "[]").unwrap();
+        assert!(sr4p::config::state::has_declared_state(temp_dir.path()));
+    }
+
+    #[test]
+    fn cleanup_clears_lifecycle_metadata_but_keeps_logs() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        for file_name in [
+            sr4p::config::state::DECLARED_STATE_FILE,
+            ".state.json",
+            "subscriptions.json",
+            "instances_expected",
+            "flow.log",
+        ] {
+            std::fs::write(temp_dir.path().join(file_name), "").unwrap();
+        }
+        assert!(sr4p::config::state::has_declared_state(temp_dir.path()));
+
+        assert!(clear_declared_flow_state(temp_dir.path()));
+
+        assert!(!sr4p::config::state::has_declared_state(temp_dir.path()));
+        assert!(temp_dir.path().join("flow.log").exists());
     }
 
     #[test]

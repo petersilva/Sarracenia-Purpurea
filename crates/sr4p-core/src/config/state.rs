@@ -8,6 +8,19 @@ use crate::config::subscription::Subscription;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::Path;
+
+/// Marks that this flow has persisted declaration state and is not pristine.
+pub const DECLARED_STATE_FILE: &str = "declared";
+
+/// Whether this flow has persisted declaration state.
+///
+/// The legacy manifests keep older sr4p state directories recognizable.
+pub fn has_declared_state(state_dir: &Path) -> bool {
+    [DECLARED_STATE_FILE, ".state.json", "subscriptions.json"]
+        .iter()
+        .any(|file_name| state_dir.join(file_name).is_file())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
@@ -109,6 +122,10 @@ impl State {
         let subscriptions_path = state_dir.join("subscriptions.json");
         let subs_content = serde_json::to_string_pretty(&self.subscriptions)?;
         fs::write(subscriptions_path, subs_content)?;
+
+        // Write the lifecycle marker last so it only appears after the state
+        // manifests have been persisted.
+        fs::write(state_dir.join(DECLARED_STATE_FILE), "")?;
 
         Ok(())
     }
