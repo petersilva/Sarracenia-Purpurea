@@ -655,6 +655,76 @@ async fn retry_declarations_after_failure(
     *retry_delay = (*retry_delay * 2).min(max_retry_delay);
 }
 
+fn live_config_processes(
+    comp: &str,
+    group_path: &str,
+    config_name: Option<&str>,
+    host_dir: Option<&str>,
+    instances: u32,
+) -> Vec<i32> {
+    let mut pids = std::collections::HashSet::new();
+    for instance in 1..=100 {
+        if let Some(pid_file) = paths::find_grouped_pid_filename(host_dir, group_path, comp, config_name, instance) {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|contents| contents.trim().parse::<i32>().ok())
+                .filter(|pid| is_process_running(*pid))
+            {
+                pids.insert(pid);
+            }
+        } else if instance > instances {
+            break;
+        }
+    }
+
+    for process in sr4p::utils::find_stray_processes() {
+        if process.component.as_deref() == Some(comp)
+            && process.group_path.as_deref() == Some(group_path)
+            && process.config_file.as_deref() == config_name
+            && is_process_running(process.pid as i32)
+        {
+            pids.insert(process.pid as i32);
+        }
+    }
+
+    pids.into_iter().collect()
+}
+
+fn config_file_has_live_processes(config_file: &str) -> bool {
+    let comp = detect_component(config_file);
+    let mut config = Config::new();
+    config.apply_component_defaults(&comp);
+    let config_loaded = config.load(config_file).is_ok();
+    let config_finalized = config_loaded && config.finalize().is_ok();
+
+    let config_name = if config_loaded {
+        config.configname.clone()
+    } else {
+        std::path::Path::new(config_file)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+    };
+    let group_path = if config.group_path.is_empty() {
+        detect_group_path(config_file)
+    } else {
+        config.group_path.clone()
+    };
+    let instances = if config_finalized { config.instances } else { 1 };
+
+    !live_config_processes(
+        &comp,
+        &group_path,
+        config_name.as_deref(),
+        config.host_dir.as_deref(),
+        instances,
+    )
+    .is_empty()
+}
+
+fn log_cleanup_refused_for_running(config_file: &str) {
+    log::error!("Cannot cleanup {} while it is running. Stop it first.", config_file);
+}
+
 async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     let comp = detect_component(config_file);
     let mut config = Config::new();
@@ -694,6 +764,56 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         &comp,
         config_name.as_deref().unwrap_or("unknown"),
     );
+    let instances = if config_loaded { config.instances } else { 1 };
+    if !live_config_processes(
+        &comp,
+        &group_path,
+        config_name.as_deref(),
+        config.host_dir.as_deref(),
+        instances,
+    )
+    .is_empty()
+    {
+        log_cleanup_refused_for_running(config_file);
+        return None;
+    }
+
+    let mut stale_pid_files = Vec::new();
+    for i in 1..=100 {
+        if let Some(pid_file) =
+            paths::find_grouped_pid_filename(config.host_dir.as_deref(), &group_path, &comp, config_name.as_deref(), i)
+        {
+            let still_running = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|pid_str| pid_str.trim().parse::<i32>().ok());
+            if still_running.map(is_process_running).unwrap_or(false) {
+                log_cleanup_refused_for_running(config_file);
+                return None;
+            } else {
+                stale_pid_files.push(pid_file);
+            }
+        } else if i > instances {
+            break;
+        }
+    }
+
+    if !live_config_processes(
+        &comp,
+        &group_path,
+        config_name.as_deref(),
+        config.host_dir.as_deref(),
+        instances,
+    )
+    .is_empty()
+    {
+        log_cleanup_refused_for_running(config_file);
+        return None;
+    }
+
+    for pid_file in stale_pid_files {
+        let _ = std::fs::remove_file(pid_file);
+    }
+
     let state_file = state_dir.join("instances_expected");
     if state_file.exists() {
         let _ = std::fs::remove_file(state_file);
@@ -715,41 +835,6 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         } else {
             sr4p::info!("Removed {}", dot_state_json.display());
         }
-    }
-
-    let mut stop_targets = Vec::new();
-    let instances = if config_loaded { config.instances } else { 1 };
-    for i in 1..=100 {
-        if let Some(pid_file) =
-            paths::find_grouped_pid_filename(config.host_dir.as_deref(), &group_path, &comp, config_name.as_deref(), i)
-        {
-            let pid = std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|pid_str| pid_str.trim().parse::<i32>().ok());
-            if let Some(pid) = pid.filter(|pid| is_process_running(*pid)) {
-                stop_targets.push(StopTarget {
-                    pid,
-                    pid_file: Some(pid_file),
-                });
-            } else {
-                let _ = std::fs::remove_file(pid_file);
-            }
-        } else if i > instances {
-            break;
-        }
-    }
-    let stopped_count = stop_targets.len();
-    if stopped_count > 0 {
-        stop_instances(
-            &stop_targets,
-            is_process_running,
-            |pid, signal| unsafe {
-                libc::kill(pid, signal);
-            },
-            |duration| tokio::time::sleep(duration),
-        )
-        .await;
-        println!("Stopped {} instance(s) of {}.", stopped_count, config_file);
     }
 
     if config_loaded {
@@ -1520,6 +1605,17 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
 
+            let running_configs: Vec<_> = configs
+                .iter()
+                .filter(|config_file| config_file_has_live_processes(config_file))
+                .collect();
+            if !running_configs.is_empty() {
+                for config_file in running_configs {
+                    log_cleanup_refused_for_running(config_file);
+                }
+                return Ok(());
+            }
+
             for config_file in configs {
                 cleanup_config(&config_file).await;
             }
@@ -1750,9 +1846,22 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
 
+            let running_configs: Vec<_> = configs
+                .iter()
+                .filter(|config_file| config_file_has_live_processes(config_file))
+                .collect();
+            if !running_configs.is_empty() {
+                for config_file in running_configs {
+                    log_cleanup_refused_for_running(config_file);
+                }
+                return Ok(());
+            }
+
             for config_file in configs {
                 sr4p::info!("Cleaning up and removing configuration: {}", config_file);
-                let state_dir = cleanup_config(&config_file).await;
+                let Some(state_dir) = cleanup_config(&config_file).await else {
+                    continue;
+                };
 
                 if std::path::Path::new(&config_file).exists() {
                     if let Err(e) = std::fs::remove_file(&config_file) {
@@ -1762,13 +1871,11 @@ async fn main() -> Result<()> {
                     }
                 }
 
-                if let Some(state_dir) = state_dir {
-                    if state_dir.exists() {
-                        if let Err(e) = std::fs::remove_dir_all(&state_dir) {
-                            log::error!("Failed to remove state directory {}: {}", state_dir.display(), e);
-                        } else {
-                            sr4p::info!("Removed state directory {}", state_dir.display());
-                        }
+                if state_dir.exists() {
+                    if let Err(e) = std::fs::remove_dir_all(&state_dir) {
+                        log::error!("Failed to remove state directory {}: {}", state_dir.display(), e);
+                    } else {
+                        sr4p::info!("Removed state directory {}", state_dir.display());
                     }
                 }
             }
@@ -1994,6 +2101,20 @@ mod declaration_tests {
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
+
+    #[test]
+    fn cleanup_detects_live_instance_without_stopping_it() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let host_dir = temp_dir.path().to_string_lossy().to_string();
+        let pid_file = paths::get_grouped_pid_filename(Some(&host_dir), "group", "subscribe", Some("active"), 1);
+        std::fs::create_dir_all(pid_file.parent().unwrap()).unwrap();
+        std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+
+        let pids = live_config_processes("subscribe", "group", Some("active"), Some(&host_dir), 1);
+
+        assert!(pids.contains(&(std::process::id() as i32)));
+        assert!(pid_file.exists(), "detection must not remove the pid file");
+    }
 
     #[test]
     fn cleanup_subscriptions_include_each_exchange_split_shard() {
