@@ -42,7 +42,7 @@ pub struct MovePlan {
     pub component: String,
 }
 
-fn normalized_group(group: Option<&str>) -> Result<String> {
+pub fn normalized_group(group: Option<&str>) -> Result<String> {
     let Some(group) = group.filter(|group| !group.is_empty() && *group != "default") else {
         return Ok(String::new());
     };
@@ -496,16 +496,7 @@ pub fn add(source: &Path, config_root: &Path, destination_group: Option<&str>) -
                     if let Err(error) = file.write_all(contents).and_then(|_| file.flush()) {
                         Err(error)
                     } else {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let permissions = fs::metadata(destination)
-                                .map(|metadata| metadata.permissions())
-                                .unwrap_or_else(|_| fs::Permissions::from_mode(0o600));
-                            let _ = fs::set_permissions(&temporary, permissions);
-                        }
-                        #[cfg(not(unix))]
-                        if let Ok(metadata) = fs::metadata(source) {
+                        if let Ok(metadata) = fs::metadata(destination).or_else(|_| fs::metadata(source)) {
                             let _ = fs::set_permissions(&temporary, metadata.permissions());
                         }
                         Ok(())

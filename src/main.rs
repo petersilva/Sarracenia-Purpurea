@@ -17,8 +17,9 @@ use sr4p::flow::{sender::SenderFlow, subscribe::SubscribeFlow, Flow, Worklist};
 use sr4p::ui::{ConfigInfo, IoBackend, NativeBackend};
 use sr4p::utils::{detect_component, is_process_running, resolve_patterns, setup_logging, stop_instances, StopTarget};
 use sr4p::Config;
+use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tower_http::cors::CorsLayer;
 
@@ -120,16 +121,19 @@ enum Commands {
         #[arg(long, value_name = "GROUP")]
         destination_group: Option<String>,
     },
-    /// Move a clean config file into another group (group defaults/credentials stay in place)
+    /// Move clean or interactive configuration file(s) into another group (group defaults/credentials stay in place)
     Move {
-        /// Configuration path, optionally prefixed with its source group
-        config: String,
+        /// Configuration path, group, or pattern (defaults to all configurations)
+        config_patterns: Vec<String>,
         /// Destination group (created if needed)
         #[arg(long = "to-group", alias = "destination-group", value_name = "GROUP")]
         to_group: String,
         /// Source group; omitted paths may include their group before the component
         #[arg(long, value_name = "GROUP")]
         source_group: Option<String>,
+        /// Confirm moving multiple configurations
+        #[arg(long = "dangerWillRobinson", default_value_t = 0)]
+        danger_will_robinson: usize,
     },
     /// Edit the configuration file(s)
     Edit {
@@ -913,9 +917,7 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     Some(state_dir)
 }
 
-fn move_config_file(config_path: &str, source_group: Option<&str>, destination_group: &str) -> Result<PathBuf> {
-    let config_root = paths::get_user_config_dir();
-    let plan = config_ops::resolve_move(&config_root, config_path, source_group, destination_group)?;
+fn validate_move_plan(plan: &config_ops::MovePlan) -> Result<()> {
     let config_path = plan.source_file.to_string_lossy().into_owned();
 
     let mut config = Config::new();
@@ -924,9 +926,9 @@ fn move_config_file(config_path: &str, source_group: Option<&str>, destination_g
     config.finalize()?;
 
     let state = sr4p::runtime_state::get_state(&config_path);
-    if state != "clean" {
+    if state != "clean" && state != "inte" {
         anyhow::bail!(
-            "Cannot move {}: it is in '{}' state; only clean, uninstantiated configs can be moved.",
+            "Cannot move {}: it is in '{}' state; only clean or interactive configs can be moved.",
             config_path,
             state
         );
@@ -973,9 +975,84 @@ fn move_config_file(config_path: &str, source_group: Option<&str>, destination_g
             );
         }
     }
+    Ok(())
+}
 
-    config_ops::move_file(&plan)?;
-    Ok(plan.destination_file)
+fn move_configs(
+    config_patterns: Vec<String>,
+    source_group: Option<&str>,
+    destination_group: &str,
+    danger_will_robinson: usize,
+) -> Result<()> {
+    let config_root = paths::get_user_config_dir();
+    move_configs_with_root(
+        config_root,
+        config_patterns,
+        source_group,
+        destination_group,
+        danger_will_robinson,
+    )
+}
+
+fn move_configs_with_root(
+    config_root: PathBuf,
+    config_patterns: Vec<String>,
+    source_group: Option<&str>,
+    destination_group: &str,
+    danger_will_robinson: usize,
+) -> Result<()> {
+    let mut configs = if config_patterns.is_empty() {
+        let mut configs = Vec::new();
+        sr4p::config::append_configs_below(&config_root, &mut configs);
+        configs
+    } else {
+        resolve_patterns(config_patterns, "subscribe")
+    };
+    if let Some(source_group) = source_group {
+        let normalized = config_ops::normalized_group(Some(source_group))?;
+        let group_dir = config_root.join(&normalized);
+        configs.retain(|path| {
+            let path = Path::new(path);
+            if path.is_absolute() {
+                path.starts_with(&group_dir)
+            } else {
+                // Relative paths are relative to the source group root.
+                true
+            }
+        });
+    }
+    if configs.is_empty() {
+        anyhow::bail!("No configuration files matched the move request.");
+    }
+    if configs.len() > 1 && danger_will_robinson != configs.len() {
+        log::error!(
+            "specify --dangerWillRobinson={} to move multiple configs when > 1 involved. (actual: {}, given: {})",
+            configs.len(),
+            configs.len(),
+            danger_will_robinson
+        );
+        return Ok(());
+    }
+
+    // Preflight every selected configuration before moving any of them.
+    let mut plans = Vec::new();
+    for config in &configs {
+        let plan = config_ops::resolve_move(&config_root, config, source_group, destination_group)?;
+        validate_move_plan(&plan)?;
+        plans.push(plan);
+    }
+    for plan in &plans {
+        match fs::symlink_metadata(&plan.destination_file) {
+            Ok(_) => anyhow::bail!("destination already exists: {}", plan.destination_file.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for plan in plans {
+        config_ops::move_file(&plan)?;
+        println!("Moved {} to {}", plan.source_file.display(), plan.destination_file.display());
+    }
+    Ok(())
 }
 
 fn live_config_processes(
@@ -2127,13 +2204,13 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Move {
-            config,
+            config_patterns,
             to_group,
             source_group,
+            danger_will_robinson,
         } => {
             setup_logging(log_level, None)?;
-            let destination = move_config_file(&config, source_group.as_deref(), &to_group)?;
-            println!("Moved configuration to {}", destination.display());
+            move_configs(config_patterns, source_group.as_deref(), &to_group, danger_will_robinson)?;
         }
         Commands::Sanity {} => {
             log::warn!("Sanity not implemented");
@@ -2373,5 +2450,72 @@ async fn handle_action(
     match backend.execute_action(&payload.action, &payload.target).await {
         Ok(output) => Ok(output),
         Err(e) => Err((axum::http::StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    use std::fs;
+
+    fn write_config(config_root: &Path, relative: &str, contents: &str) {
+        let path = config_root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn move_with_no_patterns_moves_all_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "subscribe/foo.conf", "broker amqp://localhost:5672/\n");
+        write_config(&config_dir, "g1/subscribe/bar.conf", "broker amqp://localhost:5672/\n");
+
+        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 2).unwrap();
+
+        assert!(!config_dir.join("subscribe/foo.conf").exists());
+        assert!(!config_dir.join("g1/subscribe/bar.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/subscribe/foo.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/subscribe/bar.conf").exists());
+    }
+
+    #[test]
+    fn move_with_source_group_scopes_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "g1/subscribe/foo.conf", "broker amqp://localhost:5672/\n");
+        write_config(&config_dir, "g2/subscribe/bar.conf", "broker amqp://localhost:5672/\n");
+
+        move_configs_with_root(config_dir.clone(), vec![], Some("g1"), "hpc-mirroring", 0).unwrap();
+
+        assert!(!config_dir.join("g1/subscribe/foo.conf").exists());
+        assert!(config_dir.join("g2/subscribe/bar.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/subscribe/foo.conf").exists());
+        assert!(!config_dir.join("hpc-mirroring/subscribe/bar.conf").exists());
+    }
+
+    #[test]
+    fn move_allows_interactive_post_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "post/foo.conf", "post_broker amqp://localhost:5672/\n");
+
+        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 0).unwrap();
+
+        assert!(!config_dir.join("post/foo.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/post/foo.conf").exists());
+    }
+
+    #[test]
+    fn move_preflights_destinations_before_moving() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "subscribe/foo.conf", "broker amqp://localhost:5672/\n");
+        let destination = config_dir.join("hpc-mirroring/subscribe/foo.conf");
+        fs::create_dir_all(&destination).unwrap();
+
+        let result = move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 1);
+        assert!(result.is_err());
+        assert!(config_dir.join("subscribe/foo.conf").exists());
     }
 }

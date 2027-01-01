@@ -122,14 +122,19 @@ file. Without `--destination-group`, the default group is used.
 sr4p add --destination-group hpc_mirroring config/yolo
 ```
 
-`sr4p move` moves one config file between groups. The config must be in `clean`
-state, with no files left in its state directory; running or instantiated flows
-are refused. Group-level `default.inc` and `credentials.conf` files are not
-moved, so review inherited settings after changing a config's group.
+`sr4p move` moves config file(s) between groups. Without config arguments it
+moves all configurations; `--source-group` scopes that selection to one group.
+Each config must be clean or interactive (not running, not
+instantiated), with no files left in its state directory; running or
+instantiated flows are refused. Group-level `default.inc` and
+`credentials.conf` files are not moved, so review inherited settings after
+changing a config's group. Moving more than one configuration requires
+`--dangerWillRobinson=N`.
 
 ```sh
 sr4p move --to-group hpc_mirroring post/t_dd01
-sr4p move --source-group static_flow --to-group hpc_mirroring post/t_dd01
+sr4p move --to-group hpc_mirroring
+sr4p move --source-group static_flow --to-group hpc_mirroring
 ```
 
 ## Partitioned consumers
