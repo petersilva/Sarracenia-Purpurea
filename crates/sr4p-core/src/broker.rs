@@ -3,6 +3,7 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+use crate::config::tls::TlsRigour;
 use crate::config::ConfigError;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -17,6 +18,8 @@ pub struct Broker {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub vhost: String,
+    #[serde(default)]
+    pub tls_rigour: TlsRigour,
 }
 
 mod url_serde {
@@ -86,6 +89,7 @@ impl Broker {
             host,
             port,
             vhost,
+            tls_rigour: TlsRigour::Normal,
         })
     }
 

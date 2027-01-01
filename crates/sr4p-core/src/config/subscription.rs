@@ -4,6 +4,7 @@
 //
 
 use crate::config::credentials::Credential;
+use crate::config::tls::TlsRigour;
 use serde::{Deserialize, Serialize};
 
 fn default_message_count_in_flight_receive_max() -> u32 {
@@ -32,7 +33,8 @@ pub struct QueueConfig {
     pub cleanup_needed: Option<bool>,
     pub declare: bool,
     pub mismatch: Vec<String>,
-    pub tls_rigour: String,
+    #[serde(default)]
+    pub tls_rigour: TlsRigour,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -106,7 +108,7 @@ impl Subscription {
                 cleanup_needed: None,
                 declare: true,
                 mismatch: Vec::new(),
-                tls_rigour: "normal".to_string(),
+                tls_rigour: TlsRigour::Normal,
             },
         }
     }

@@ -107,6 +107,7 @@ impl SenderFlow {
         let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
+        broker.tls_rigour = sub.queue.tls_rigour;
 
         log::info!("Connecting to broker: {}", broker.redacted());
 
@@ -222,6 +223,7 @@ impl Flow for SenderFlow {
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
+            broker.tls_rigour = p_cfg.tls_rigour;
 
             log::info!(
                 "Connecting publisher to broker for exchange declaration: {}",
@@ -255,6 +257,7 @@ impl Flow for SenderFlow {
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
+            broker.tls_rigour = sub.queue.tls_rigour;
 
             let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
@@ -287,6 +290,7 @@ impl Flow for SenderFlow {
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
+            broker.tls_rigour = sub.queue.tls_rigour;
 
             let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
@@ -327,7 +331,7 @@ impl Flow for SenderFlow {
         for sub in &self.base.config.subscriptions {
             if let Some(cred) = &sub.broker {
                 broker_map
-                    .entry(cred.url.to_string())
+                    .entry((cred.url.to_string(), sub.queue.tls_rigour))
                     .or_insert_with(Vec::new)
                     .push(sub.queue.name.clone());
             }
@@ -384,8 +388,9 @@ impl Flow for SenderFlow {
         }
 
         // 3. Standalone cleanup connections
-        for (broker_url, queues) in broker_map {
-            let broker = crate::broker::Broker::parse(&broker_url)?;
+        for ((broker_url, tls_rigour), queues) in broker_map {
+            let mut broker = crate::broker::Broker::parse(&broker_url)?;
+            broker.tls_rigour = tls_rigour;
             if matches!(broker.url.scheme(), "mqtt" | "mqtts") {
                 let mut unique_queues = std::collections::HashSet::new();
                 for queue_name in queues {
@@ -527,7 +532,7 @@ impl Flow for SenderFlow {
             }
         };
 
-        if let Some(transfer) = get_transfer(&scheme, config) {
+        if let Some(transfer) = get_transfer(&scheme, config)? {
             for mut m in worklist.incoming.drain(..) {
                 // Remote location: new_dir + new_file
                 let remote_dir =

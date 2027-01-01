@@ -182,7 +182,19 @@ fn get_user_declaration_hosts(cfg: &Config, admins: &std::collections::HashMap<S
 }
 
 async fn declare_rabbitmq_user(admin_broker: &sr4p::broker::Broker, username: &str, password: &str, role: &str) -> Result<()> {
-    let client = reqwest::Client::new();
+    let mut client_builder = reqwest::Client::builder();
+    match admin_broker.tls_rigour {
+        sr4p::config::TlsRigour::Lax => {
+            client_builder = client_builder
+                .danger_accept_invalid_certs(true)
+                .danger_accept_invalid_hostnames(true);
+        }
+        sr4p::config::TlsRigour::Normal => {}
+        sr4p::config::TlsRigour::Strict => {
+            client_builder = client_builder.min_tls_version(reqwest::tls::Version::TLS_1_2);
+        }
+    }
+    let client = client_builder.build()?;
     let hostname = admin_broker.url.host_str().unwrap_or("localhost");
     let port = if admin_broker.url.scheme() == "amqps" { 15671 } else { 15672 };
     let scheme = if admin_broker.url.scheme() == "amqps" {
@@ -366,11 +378,15 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
     for config in &configs_for_metadata {
         if let Some(admin) = &config.admin {
             let host = admin.url.host_str().unwrap_or("localhost").to_string();
-            admins.insert(host, admin.clone());
+            let mut admin = admin.clone();
+            admin.tls_rigour = config.tls_rigour;
+            admins.insert(host, admin);
         }
         if let Some(feeder) = &config.feeder {
             let host = feeder.url.host_str().unwrap_or("localhost").to_string();
-            admins.entry(host).or_insert_with(|| feeder.clone());
+            let mut feeder = feeder.clone();
+            feeder.tls_rigour = config.tls_rigour;
+            admins.entry(host).or_insert(feeder);
         }
     }
 
@@ -394,17 +410,25 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
     for config in &configs_for_metadata {
         for (username, role) in &config.declared_users {
             for host in get_user_declaration_hosts(config, &admins) {
-                unique_users.insert((username.clone(), host, role.clone()));
+                unique_users.insert((username.clone(), host, role.clone(), config.tls_rigour));
             }
         }
         for exchange in &config.declared_exchanges {
             if let Some(admin) = &config.admin {
                 unique_exchanges
-                    .entry((exchange.clone(), admin.url.host_str().unwrap_or("localhost").to_string()))
+                    .entry((
+                        exchange.clone(),
+                        admin.url.host_str().unwrap_or("localhost").to_string(),
+                        config.tls_rigour,
+                    ))
                     .or_insert(config.timeout);
             } else if let Some(feeder) = &config.feeder {
                 unique_exchanges
-                    .entry((exchange.clone(), feeder.url.host_str().unwrap_or("localhost").to_string()))
+                    .entry((
+                        exchange.clone(),
+                        feeder.url.host_str().unwrap_or("localhost").to_string(),
+                        config.tls_rigour,
+                    ))
                     .or_insert(config.timeout);
             }
         }
@@ -412,7 +436,7 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
 
     let mut users = Vec::new();
     if declare_users {
-        for (username, host, role) in unique_users {
+        for (username, host, role, tls_rigour) in unique_users {
             let Some(admin) = admins.get(&host) else {
                 log::warn!(
                     "No admin broker found for host {}, skipping user declaration for {}",
@@ -431,16 +455,20 @@ fn prepare_declaration(config_patterns: &[String], declare_users: bool) -> Resul
                 continue;
             };
             let password = credential.url.password().unwrap_or("");
-            users.push((username, password.to_string(), role, admin.clone()));
+            let mut admin = admin.clone();
+            admin.tls_rigour = tls_rigour;
+            users.push((username, password.to_string(), role, admin));
         }
     }
 
     let mut admin_exchanges = Vec::new();
-    for ((exchange, host), timeout) in unique_exchanges {
+    for ((exchange, host, tls_rigour), timeout) in unique_exchanges {
         let broker = admins
             .get(&host)
             .ok_or_else(|| anyhow::anyhow!("No admin broker found for exchange {} on host {}", exchange, host))?;
-        admin_exchanges.push((exchange, broker.clone(), timeout));
+        let mut broker = broker.clone();
+        broker.tls_rigour = tls_rigour;
+        admin_exchanges.push((exchange, broker, timeout));
     }
 
     Ok(DeclarationPlan {

@@ -4,6 +4,7 @@
 //
 
 use crate::config::credentials::Credential;
+use crate::config::tls::TlsRigour;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -23,6 +24,8 @@ pub struct Publisher {
     pub message_debug_dump: bool,
     pub persistent: bool,
     pub timeout: u32,
+    #[serde(default)]
+    pub tls_rigour: TlsRigour,
 }
 
 impl Publisher {
@@ -41,6 +44,7 @@ impl Publisher {
             message_debug_dump: false,
             persistent: true,
             timeout: 300,
+            tls_rigour: TlsRigour::Normal,
         }
     }
 }

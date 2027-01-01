@@ -6396,6 +6396,8 @@ dependencies = [
 name = "sr4p-core"
 version = "0.3.0"
 dependencies = [
+ "amq-protocol-tcp",
+ "amq-protocol-uri",
  "anyhow",
  "async-trait",
  "base64 0.22.1",
@@ -6413,10 +6415,12 @@ dependencies = [
  "libc",
  "log",
  "md5",
+ "native-tls",
  "percent-encoding",
  "rand 0.8.8",
  "regex",
  "rumqttc",
+ "rustls 0.22.4",
  "serde",
  "serde_json",
  "sha2 0.11.1",

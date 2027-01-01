@@ -1294,11 +1294,39 @@ fn test_multi() {
     assert!(config.subscriptions[0].queue.bind);
     assert!(config.subscriptions[0].queue.declare);
     assert_eq!(config.subscriptions[0].queue.mismatch, Vec::<String>::new());
-    assert_eq!(config.subscriptions[0].queue.tls_rigour, "normal");
+    assert_eq!(config.subscriptions[0].queue.tls_rigour, TlsRigour::Normal);
     assert_eq!(config.subscriptions[0].queue.cleanup_needed, None);
     assert_eq!(config.subscriptions[0].queue.prefetch, 25);
     assert_eq!(config.subscriptions[0].queue.expire, Some(7.0 * 60.0 * 60.0));
     assert_eq!(config.subscriptions[0].queue.queue_type.as_deref(), Some("quorum"));
+}
+
+#[test]
+fn tls_rigour_config_applies_to_existing_and_future_subscriptions() {
+    let mut config = Config::default();
+    config.apply_component_defaults("subscribe");
+    config
+        .parse_string("broker mqtts://broker.example\nsubtopic #\ntls_rigour STRICT", "test.conf")
+        .unwrap();
+
+    assert_eq!(config.tls_rigour, TlsRigour::Strict);
+    assert_eq!(config.subscriptions[0].queue.tls_rigour, TlsRigour::Strict);
+    assert_eq!(config.options.get("tlsRigour").map(String::as_str), Some("strict"));
+
+    let mut invalid = Config::default();
+    assert!(invalid.parse_string("tlsRigour permissive", "bad.conf").is_err());
+}
+
+#[test]
+fn tls_rigour_config_applies_to_publishers() {
+    let mut config = Config::default();
+    config.apply_component_defaults("post");
+    config
+        .parse_string("post_broker amqps://publisher.example\ntlsRigour lax", "post.conf")
+        .unwrap();
+    config.finalize().unwrap();
+
+    assert_eq!(config.publishers[0].tls_rigour, TlsRigour::Lax);
 }
 
 #[test]

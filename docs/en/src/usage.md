@@ -44,8 +44,14 @@ Differences from sr3 (the Python implementation):
        stalling transits. If this number is too low, messages may be lost. Too high, waste of resources.
        sr4p will produce warnings when it is getting too full.
        This MQTTv5 standard setting establishes the *receive_maximum* setting for consuming flows.
-     * mqttMessageMaxBytes: maximum inbound MQTT packet size in bytes (default 1MiB). Increase it
-       when large block manifests exceed the limit.
+      * mqttMessageMaxBytes: maximum inbound MQTT packet size in bytes (default 1MiB). Increase it
+        when large block manifests exceed the limit.
+
+  * `tlsRigour` (also accepted as `tls_rigour`) controls certificate verification
+    for AMQPS, MQTTS, HTTPS downloads, and the RabbitMQ HTTPS administration API.
+    It defaults to `normal`; `strict` requires at least TLS 1.2; `lax` disables
+    certificate and hostname verification and should only be used for exceptional
+    cases such as a known-invalid certificate.
 
 
 # Grouped configurations

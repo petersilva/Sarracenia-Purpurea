@@ -39,12 +39,13 @@ pub trait Transfer: Send + Sync {
     }
 }
 
-pub fn get_transfer(scheme: &str, config: &Config) -> Option<Box<dyn Transfer>> {
-    match scheme {
-        "http" | "https" => Some(Box::new(http::HttpTransfer::new())),
+pub fn get_transfer(scheme: &str, config: &Config) -> anyhow::Result<Option<Box<dyn Transfer>>> {
+    let transfer: Option<Box<dyn Transfer>> = match scheme {
+        "http" | "https" => Some(Box::new(http::HttpTransfer::new(config.tls_rigour)?)),
         "sftp" => Some(Box::new(sftp::SftpTransfer::new(config))),
         "ftp" | "ftps" => Some(Box::new(ftp::FtpTransfer::new(config))),
         "file" => Some(Box::new(file::FileTransfer::new(config))),
         _ => None,
-    }
+    };
+    Ok(transfer)
 }

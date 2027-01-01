@@ -161,6 +161,7 @@ async fn declare_configured_publisher_exchanges(flow: &mut SubscribeFlow) -> any
         let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
+        broker.tls_rigour = p_cfg.tls_rigour;
 
         log::info!(
             "Connecting publisher to broker for exchange declaration: {}",
@@ -292,6 +293,7 @@ impl SubscribeFlow {
         let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
+        broker.tls_rigour = sub.queue.tls_rigour;
 
         log::info!("Connecting to broker: {}", broker.redacted());
 
@@ -580,6 +582,7 @@ impl Flow for SubscribeFlow {
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
+            broker.tls_rigour = sub.queue.tls_rigour;
 
             let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
@@ -612,6 +615,7 @@ impl Flow for SubscribeFlow {
             let mut broker = crate::broker::Broker::parse(&cred.url.to_string())?;
             broker.user = Some(cred.url.username().to_string());
             broker.password = cred.url.password().map(String::from);
+            broker.tls_rigour = sub.queue.tls_rigour;
 
             let mut moth = MothFactory::new_with_timeout(&broker, true, self.base.config.timeout).await?;
             moth.set_consume_options(
@@ -662,7 +666,7 @@ impl Flow for SubscribeFlow {
         for sub in &self.base.config.subscriptions {
             if let Some(cred) = &sub.broker {
                 broker_map
-                    .entry(cred.url.to_string())
+                    .entry((cred.url.to_string(), sub.queue.tls_rigour))
                     .or_insert_with(Vec::new)
                     .push(sub.queue.name.clone());
             }
@@ -695,8 +699,9 @@ impl Flow for SubscribeFlow {
         }
 
         // 2. Standalone cleanup connections
-        for (broker_url, queues) in broker_map {
-            let broker = crate::broker::Broker::parse(&broker_url)?;
+        for ((broker_url, tls_rigour), queues) in broker_map {
+            let mut broker = crate::broker::Broker::parse(&broker_url)?;
+            broker.tls_rigour = tls_rigour;
             if matches!(broker.url.scheme(), "mqtt" | "mqtts") {
                 let mut unique_queues = std::collections::HashSet::new();
                 for queue_name in queues {

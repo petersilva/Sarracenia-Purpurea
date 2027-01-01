@@ -4,6 +4,7 @@
 //
 
 use crate::broker::Broker;
+use crate::config::tls::TlsRigour;
 use crate::config::{DEFAULT_MQTT_MAX_MESSAGE_SIZE, MQTT_MAX_MESSAGE_SIZE_LIMIT};
 use crate::message::Message;
 use crate::moth::Moth;
@@ -12,10 +13,74 @@ use async_trait::async_trait;
 use rumqttc::v5::mqttbytes::v5::{ConnectProperties, PubAckReason, Publish, PublishProperties};
 use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::{AsyncClient, Event, Incoming, MqttOptions};
+use rumqttc::{TlsConfiguration, Transport};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+struct LaxServerCertVerifier {
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl std::fmt::Debug for LaxServerCertVerifier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("LaxServerCertVerifier")
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for LaxServerCertVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+fn mqtt_tls_transport(rigour: TlsRigour) -> Result<Transport> {
+    if rigour != TlsRigour::Lax {
+        // rustls' default client config trusts platform roots, verifies the
+        // server name, and permits TLS 1.2 or newer.
+        return Ok(Transport::tls_with_default_config());
+    }
+
+    let mut client_config = rustls::ClientConfig::builder()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    client_config
+        .dangerous()
+        .set_certificate_verifier(Arc::new(LaxServerCertVerifier {
+            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        }));
+    Ok(Transport::tls_with_config(TlsConfiguration::Rustls(Arc::new(client_config))))
+}
 
 static CONNECTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const PUBLISH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -149,7 +214,7 @@ impl Mqtt {
         session_expiry_interval: Option<u32>,
         max_message_size: u32,
         connection_timeout: std::time::Duration,
-    ) -> MqttOptions {
+    ) -> Result<MqttOptions> {
         let is_tls = broker.url.scheme() == "mqtts";
         let host = broker.url.host_str().unwrap_or("localhost");
         let port = broker.url.port().unwrap_or(if is_tls { 8883 } else { 1883 });
@@ -174,10 +239,10 @@ impl Mqtt {
         }
 
         if is_tls {
-            options.set_transport(rumqttc::Transport::tls_with_default_config());
+            options.set_transport(mqtt_tls_transport(broker.tls_rigour)?);
         }
 
-        options
+        Ok(options)
     }
 
     /// Delete one persistent MQTT subscriber session without subscribing to it.
@@ -211,7 +276,7 @@ impl Mqtt {
             Some(0),
             DEFAULT_MQTT_MAX_MESSAGE_SIZE,
             connection_timeout,
-        );
+        )?;
         let (client, mut eventloop) = AsyncClient::new(options, 16);
 
         let connack = tokio::time::timeout(timeout, async {
@@ -316,7 +381,7 @@ impl Mqtt {
             },
             self.max_message_size,
             self.connection_timeout,
-        );
+        )?;
         options.set_manual_acks(true);
 
         let receive_maximum = self.message_count_in_flight_receive_max;
@@ -854,6 +919,7 @@ impl Moth for Mqtt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::client::danger::ServerCertVerifier;
 
     #[test]
     fn test_format_client_id() {
@@ -872,6 +938,32 @@ mod tests {
     }
 
     #[test]
+    fn tls_rigour_builds_a_mqtt_tls_transport() {
+        for rigour in [TlsRigour::Lax, TlsRigour::Normal, TlsRigour::Strict] {
+            assert!(matches!(mqtt_tls_transport(rigour).unwrap(), Transport::Tls(_)));
+        }
+    }
+
+    #[test]
+    fn lax_mqtt_tls_verifier_skips_certificate_and_hostname_checks() {
+        let verifier = LaxServerCertVerifier {
+            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        };
+        let invalid_certificate = rustls::pki_types::CertificateDer::from(vec![0, 1, 2]);
+        let wrong_hostname = rustls::pki_types::ServerName::try_from("wrong.example").unwrap();
+
+        assert!(verifier
+            .verify_server_cert(
+                &invalid_certificate,
+                &[],
+                &wrong_hostname,
+                &[],
+                rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::ZERO),
+            )
+            .is_ok());
+    }
+
+    #[test]
     fn test_purge_session_options_reset_the_stored_session() {
         let broker = Broker::parse("mqtt://alice@localhost/").unwrap();
         let options = Mqtt::connection_options(
@@ -881,7 +973,8 @@ mod tests {
             Some(0),
             DEFAULT_MQTT_MAX_MESSAGE_SIZE,
             std::time::Duration::from_secs(10),
-        );
+        )
+        .unwrap();
 
         assert_eq!(options.client_id(), "q1_i03");
         assert!(options.clean_start());
@@ -904,7 +997,8 @@ mod tests {
             Some(u32::MAX),
             configured_size,
             std::time::Duration::from_secs(30),
-        );
+        )
+        .unwrap();
 
         assert_eq!(options.max_packet_size(), Some(configured_size));
         assert_eq!(options.connection_timeout(), 30);

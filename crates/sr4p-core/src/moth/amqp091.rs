@@ -4,8 +4,11 @@
 //
 
 use crate::broker::Broker;
+use crate::config::tls::TlsRigour;
 use crate::message::Message;
 use crate::moth::Moth;
+use amq_protocol_tcp::{NativeTlsConnector, TcpStream};
+use amq_protocol_uri::{AMQPScheme, AMQPUri};
 use anyhow::Result;
 use async_trait::async_trait;
 use futures_util::{stream::StreamExt, FutureExt};
@@ -27,6 +30,32 @@ async fn await_with_timeout<T>(
             .await
             .map_err(|_| anyhow::anyhow!("{operation} timed out after {timeout:?}"))?
             .map_err(Into::into)
+    }
+}
+
+fn amqp_tls_connector(rigour: TlsRigour) -> Result<NativeTlsConnector> {
+    match rigour {
+        TlsRigour::Normal => Ok(NativeTlsConnector::new()?),
+        TlsRigour::Lax => {
+            let mut builder = NativeTlsConnector::builder();
+            builder
+                .danger_accept_invalid_certs(true)
+                .danger_accept_invalid_hostnames(true);
+            Ok(builder.build()?)
+        }
+        TlsRigour::Strict => {
+            let mut builder = NativeTlsConnector::builder();
+            builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+            Ok(builder.build()?)
+        }
+    }
+}
+
+fn socket_address(host: &str, port: u16) -> String {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 
@@ -83,12 +112,40 @@ impl Amqp091 {
         );
 
         //println!("MOTH: AMQP 0.9.1 connecting to {}", addr);
-        let connection = await_with_timeout(
-            timeout,
-            &format!("AMQP connection to {}", broker.redacted()),
-            Connection::connect(&addr, props),
-        )
-        .await?;
+        let connection = if broker.url.scheme() == "amqps" && broker.tls_rigour != TlsRigour::Normal {
+            let uri = addr
+                .parse::<AMQPUri>()
+                .map_err(|error| anyhow::anyhow!("invalid AMQP URI for TLS connection: {}", error))?;
+            let connector = amqp_tls_connector(broker.tls_rigour)?;
+            let connect_timeout = timeout;
+            let connection = Connection::connector(
+                uri,
+                Box::new(move |uri| {
+                    let address = socket_address(&uri.authority.host, uri.authority.port);
+                    let socket = if connect_timeout.is_zero() {
+                        TcpStream::connect(address)
+                    } else {
+                        TcpStream::connect_timeout(address, connect_timeout)
+                    }?;
+                    let stream = if uri.scheme == AMQPScheme::AMQPS {
+                        socket.into_native_tls(&connector, &uri.authority.host)?
+                    } else {
+                        socket
+                    };
+                    stream.set_nonblocking(true)?;
+                    Ok(stream)
+                }),
+                props,
+            );
+            await_with_timeout(timeout, &format!("AMQP connection to {}", broker.redacted()), connection).await?
+        } else {
+            await_with_timeout(
+                timeout,
+                &format!("AMQP connection to {}", broker.redacted()),
+                Connection::connect(&addr, props),
+            )
+            .await?
+        };
         let channel = await_with_timeout(
             timeout,
             &format!("AMQP channel setup to {}", broker.redacted()),
@@ -542,8 +599,16 @@ impl Amqp091 {
 
 #[cfg(test)]
 mod tests {
-    use super::await_with_timeout;
+    use super::{amqp_tls_connector, await_with_timeout};
+    use crate::config::tls::TlsRigour;
     use std::time::Duration;
+
+    #[test]
+    fn tls_rigour_builds_amqp_tls_connectors() {
+        for rigour in [TlsRigour::Lax, TlsRigour::Normal, TlsRigour::Strict] {
+            amqp_tls_connector(rigour).unwrap();
+        }
+    }
 
     #[test]
     fn test_ack_id_format_and_stale_check() {
