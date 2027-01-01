@@ -1854,7 +1854,13 @@ async fn main() -> Result<()> {
                 instance,
             );
 
-            sr4p::utils::setup_logging_with_perm(log_level, Some(log_file.clone()), config.perm_log)?;
+            sr4p::utils::setup_rotating_logging_with_perm(
+                log_level,
+                log_file.clone(),
+                config.perm_log,
+                config.log_rotate_interval,
+                config.log_rotate_count,
+            )?;
             sr4p::info!(
                 "Instance {} starting. Log: {}, PID: {}",
                 instance,

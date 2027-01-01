@@ -6,7 +6,196 @@
 use crate::config::paths;
 use anyhow::Result;
 use glob::glob;
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+struct LogRotationState {
+    file: Option<File>,
+    next_rollover: Option<Instant>,
+}
+
+struct RotatingLogWriter {
+    path: PathBuf,
+    interval: Duration,
+    backup_count: usize,
+    perm_log: u32,
+    state: Mutex<LogRotationState>,
+}
+
+impl RotatingLogWriter {
+    fn new(path: PathBuf, interval: Duration, backup_count: u32, perm_log: u32) -> io::Result<Self> {
+        fs::create_dir_all(path_parent(&path))?;
+        let file = Self::open_active_file(&path, perm_log)?;
+        let now = Instant::now();
+        Ok(Self {
+            path,
+            interval,
+            backup_count: backup_count as usize,
+            perm_log,
+            state: Mutex::new(LogRotationState {
+                file: Some(file),
+                next_rollover: if interval.is_zero() { None } else { now.checked_add(interval) },
+            }),
+        })
+    }
+
+    fn open_active_file(path: &Path, perm_log: u32) -> io::Result<File> {
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(perm_log));
+        }
+        Ok(file)
+    }
+
+    fn archive_path(&self) -> PathBuf {
+        let timestamp = chrono::Local::now().format("%Y%m%dT%H%M%S%.6f").to_string();
+        let base_name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let first = self.path.with_file_name(format!("{base_name}.{timestamp}"));
+        if !first.exists() {
+            return first;
+        }
+        for sequence in 1u32.. {
+            let candidate = self.path.with_file_name(format!("{base_name}.{timestamp}.{sequence}"));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        unreachable!("archive sequence range is unbounded")
+    }
+
+    fn archive_paths(&self) -> io::Result<Vec<PathBuf>> {
+        let parent = path_parent(&self.path);
+        let base_name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let prefix = format!("{base_name}.");
+        let mut archives = Vec::new();
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if entry.file_type()?.is_file() && is_rotated_log_name(&file_name.to_string_lossy(), &prefix) {
+                archives.push(entry.path());
+            }
+        }
+        archives.sort();
+        Ok(archives)
+    }
+
+    fn prune_archives(&self) -> io::Result<()> {
+        if self.backup_count == 0 {
+            return Ok(());
+        }
+        let archives = self.archive_paths()?;
+        let excess = archives.len().saturating_sub(self.backup_count);
+        for archive in archives.into_iter().take(excess) {
+            fs::remove_file(archive)?;
+        }
+        Ok(())
+    }
+
+    fn rollover(&self, state: &mut LogRotationState) -> io::Result<()> {
+        if let Some(file) = state.file.as_mut() {
+            file.flush()?;
+        }
+        drop(state.file.take());
+
+        let mut archived = None;
+        if self.path.exists() {
+            let archive = self.archive_path();
+            if let Err(error) = fs::rename(&self.path, &archive) {
+                state.file = Self::open_active_file(&self.path, self.perm_log).ok();
+                return Err(error);
+            }
+            archived = Some(archive);
+        }
+
+        match Self::open_active_file(&self.path, self.perm_log) {
+            Ok(file) => state.file = Some(file),
+            Err(error) => {
+                if let Some(archive) = archived {
+                    let _ = fs::rename(archive, &self.path);
+                }
+                state.file = Self::open_active_file(&self.path, self.perm_log).ok();
+                return Err(error);
+            }
+        }
+
+        let now = Instant::now();
+        state.next_rollover = if self.interval.is_zero() {
+            None
+        } else {
+            now.checked_add(self.interval)
+        };
+        let _ = self.prune_archives();
+        Ok(())
+    }
+}
+
+impl Write for RotatingLogWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("log rotation state lock poisoned"))?;
+        if state
+            .next_rollover
+            .map(|deadline| Instant::now() >= deadline)
+            .unwrap_or(false)
+        {
+            // A rename failure should not discard this log record. Rollover
+            // reopens the active file on failure whenever possible.
+            let _ = self.rollover(&mut state);
+        }
+        if state.file.is_none() {
+            state.file = Some(Self::open_active_file(&self.path, self.perm_log)?);
+        }
+        state.file.as_mut().expect("active log opened").write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("log rotation state lock poisoned"))?;
+        if let Some(file) = state.file.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+fn path_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn is_rotated_log_name(file_name: &str, prefix: &str) -> bool {
+    let Some(suffix) = file_name.strip_prefix(prefix) else {
+        return false;
+    };
+    let timestamp = suffix.get(..22).unwrap_or_default();
+    let bytes = timestamp.as_bytes();
+    if bytes.len() != 22
+        || bytes[8] != b'T'
+        || bytes[15] != b'.'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 8 | 15) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+
+    match suffix.get(22..) {
+        Some("") => true,
+        Some(rest) if rest.starts_with('.') => !rest[1..].is_empty() && rest[1..].bytes().all(|byte| byte.is_ascii_digit()),
+        _ => false,
+    }
+}
 
 /// Generic logging macro that automatically captures the calling routine name as the target.
 #[macro_export]
@@ -134,6 +323,99 @@ pub fn setup_logging_with_perm(level: log::LevelFilter, log_file: Option<PathBuf
     }
 
     Ok(())
+}
+
+pub fn setup_rotating_logging_with_perm(
+    level: log::LevelFilter,
+    log_file: PathBuf,
+    perm_log: u32,
+    rotate_interval: Duration,
+    rotate_count: u32,
+) -> Result<()> {
+    let writer = RotatingLogWriter::new(log_file, rotate_interval, rotate_count, perm_log)?;
+    let dispatch = fern::Dispatch::new()
+        .format(|out, message, record| {
+            out.finish(format_args!(
+                "{} [{}] {} {}",
+                chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%Z"),
+                record.level(),
+                clean_target(record.target()),
+                message
+            ))
+        })
+        .level(level)
+        .chain(Box::new(writer) as Box<dyn Write + Send>);
+    dispatch.apply()?;
+    Ok(())
+}
+
+pub(crate) fn append_metrics_archive(
+    metrics_path: &Path,
+    metrics_json: &str,
+    interval: Duration,
+    backup_count: u32,
+) -> io::Result<()> {
+    append_metrics_archive_at(metrics_path, metrics_json, interval, backup_count, chrono::Utc::now())
+}
+
+fn append_metrics_archive_at(
+    metrics_path: &Path,
+    metrics_json: &str,
+    interval: Duration,
+    backup_count: u32,
+    now: chrono::DateTime<chrono::Utc>,
+) -> io::Result<()> {
+    if interval.is_zero() {
+        return Ok(());
+    }
+
+    let interval_seconds = i64::try_from(interval.as_secs()).unwrap_or(i64::MAX).max(1);
+    let bucket = now.timestamp().div_euclid(interval_seconds) * interval_seconds;
+    let bucket_time = chrono::DateTime::<chrono::Utc>::from_timestamp(bucket, 0).unwrap_or(now);
+    let suffix = bucket_time.format("%Y%m%dT%H%M%S").to_string();
+    let base_name = metrics_path.file_name().unwrap_or_default().to_string_lossy();
+    let archive_path = metrics_path.with_file_name(format!("{base_name}.{suffix}"));
+
+    let metrics: serde_json::Value =
+        serde_json::from_str(metrics_json).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut archive = OpenOptions::new().create(true).append(true).open(archive_path)?;
+    writeln!(archive, "\"{}\" : {},", now.format("%Y%m%dT%H%M%S"), metrics)?;
+    archive.flush()?;
+
+    if backup_count > 0 {
+        let parent = path_parent(metrics_path);
+        let prefix = format!("{base_name}.");
+        let mut archives = fs::read_dir(parent)?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let name = entry.file_name();
+                is_metrics_archive_name(&name.to_string_lossy(), &prefix).then_some(entry.path())
+            })
+            .collect::<Vec<_>>();
+        archives.sort();
+        let excess = archives.len().saturating_sub(backup_count as usize);
+        for old_archive in archives.into_iter().take(excess) {
+            fs::remove_file(old_archive)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn is_metrics_archive_name(file_name: &str, prefix: &str) -> bool {
+    let Some(suffix) = file_name.strip_prefix(prefix) else {
+        return false;
+    };
+    let bytes = suffix.as_bytes();
+    bytes.len() == 15
+        && bytes[8] == b'T'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 8 || byte.is_ascii_digit())
 }
 
 pub fn detect_component(config_path: &str) -> String {
@@ -529,6 +811,89 @@ pub fn get_state(config_file: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn rotating_log_writer_reopens_and_prunes_archives() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("flow.log");
+        let mut writer = RotatingLogWriter::new(path.clone(), Duration::from_secs(60), 2, 0o600).unwrap();
+
+        writer.write_all(b"first\n").unwrap();
+        for record in [&b"second\n"[..], &b"third\n"[..], &b"fourth\n"[..]] {
+            writer.state.lock().unwrap().next_rollover = Some(Instant::now() - Duration::from_secs(1));
+            writer.write_all(record).unwrap();
+        }
+        writer.flush().unwrap();
+
+        let active = fs::read_to_string(&path).unwrap();
+        assert!(active.contains("fourth"));
+        let archives = writer.archive_paths().unwrap();
+        assert_eq!(archives.len(), 2);
+        assert!(archives
+            .iter()
+            .any(|archive| fs::read_to_string(archive).unwrap().contains("third")));
+        assert!(archives
+            .iter()
+            .any(|archive| fs::read_to_string(archive).unwrap().contains("second")));
+        assert!(
+            !archives
+                .iter()
+                .any(|archive| fs::read_to_string(archive).unwrap().contains("first")),
+            "oldest archive should be pruned"
+        );
+
+        fs::write(dir.path().join("flow.log.keep"), "unrelated").unwrap();
+        assert_eq!(writer.archive_paths().unwrap().len(), 2);
+        assert!(dir.path().join("flow.log.keep").exists());
+    }
+
+    #[test]
+    fn zero_log_rotation_interval_disables_rollover() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("flow.log");
+        let mut writer = RotatingLogWriter::new(path.clone(), Duration::ZERO, 5, 0o600).unwrap();
+
+        writer.write_all(b"first\n").unwrap();
+        writer.write_all(b"second\n").unwrap();
+        writer.flush().unwrap();
+
+        assert_eq!(fs::read_to_string(path).unwrap(), "first\nsecond\n");
+        assert!(writer.archive_paths().unwrap().is_empty());
+    }
+
+    #[test]
+    fn metrics_archives_follow_rotation_interval_and_retention_count() {
+        let dir = tempdir().unwrap();
+        let metrics_path = dir.path().join("subscribe_feed_01.json");
+        fs::write(&metrics_path, "{}").unwrap();
+        let start = chrono::DateTime::<chrono::Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+
+        for (index, seconds) in [0, 61, 122].into_iter().enumerate() {
+            append_metrics_archive_at(
+                &metrics_path,
+                &format!("{{\"count\":{index}}}"),
+                Duration::from_secs(60),
+                2,
+                start + chrono::Duration::seconds(seconds),
+            )
+            .unwrap();
+        }
+
+        let archives: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| is_metrics_archive_name(path.file_name().unwrap().to_str().unwrap(), "subscribe_feed_01.json."))
+            .collect();
+        assert_eq!(archives.len(), 2);
+        assert!(
+            archives
+                .iter()
+                .all(|archive| !fs::read_to_string(archive).unwrap().contains("\"count\":0")),
+            "oldest metric archive should be pruned"
+        );
+        assert!(metrics_path.exists(), "active metrics snapshot is separate from archives");
+    }
 
     /// Two configurations of two instances each: the shape `sr4p stop` sees when a
     /// flow test tears down every component at once. The pid files are created for
