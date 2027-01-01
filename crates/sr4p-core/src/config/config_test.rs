@@ -1302,7 +1302,6 @@ fn test_multi() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn tls_rigour_config_applies_to_existing_and_future_subscriptions() {
     let mut config = Config::default();
     config.apply_component_defaults("subscribe");
@@ -1330,6 +1329,7 @@ fn tls_rigour_config_applies_to_publishers() {
     assert_eq!(config.publishers[0].tls_rigour, TlsRigour::Lax);
 }
 
+#[test]
 fn log_rotation_options_use_count_and_duration_types() {
     let mut config = Config::default();
     assert_eq!(config.log_rotate_count, 5);
