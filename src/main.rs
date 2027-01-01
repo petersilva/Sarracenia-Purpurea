@@ -791,6 +791,16 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
         }
     }
 
+    match sr4p::flow::flowcb::retry::cleanup_queue_files(&state_dir) {
+        Ok(removed) if removed > 0 => {
+            sr4p::info!("Abandoned and removed {} retry queue file(s) for {}.", removed, config_file);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::error!("Failed to remove retry queues for {}: {:#}", config_file, e);
+        }
+    }
+
     Some(state_dir)
 }
 
