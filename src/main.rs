@@ -3,6 +3,8 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+mod config_ops;
+
 use anyhow::Result;
 use axum::{
     extract::Query,
@@ -109,6 +111,25 @@ enum Commands {
         config_patterns: Vec<String>,
         #[arg(long = "dangerWillRobinson", default_value_t = 0)]
         danger_will_robinson: usize,
+    },
+    /// Add a config file or config tree to the active sr4p config directory
+    Add {
+        /// Source config file or directory
+        source: PathBuf,
+        /// Destination group (defaults to the default group); created if needed
+        #[arg(long, value_name = "GROUP")]
+        destination_group: Option<String>,
+    },
+    /// Move a clean config file into another group (group defaults/credentials stay in place)
+    Move {
+        /// Configuration path, optionally prefixed with its source group
+        config: String,
+        /// Destination group (created if needed)
+        #[arg(long = "to-group", alias = "destination-group", value_name = "GROUP")]
+        to_group: String,
+        /// Source group; omitted paths may include their group before the component
+        #[arg(long, value_name = "GROUP")]
+        source_group: Option<String>,
     },
     /// Edit the configuration file(s)
     Edit {
@@ -683,41 +704,6 @@ async fn retry_declarations_after_failure(
     *retry_delay = (*retry_delay * 2).min(max_retry_delay);
 }
 
-fn live_config_processes(
-    comp: &str,
-    group_path: &str,
-    config_name: Option<&str>,
-    host_dir: Option<&str>,
-    instances: u32,
-) -> Vec<i32> {
-    let mut pids = std::collections::HashSet::new();
-    for instance in 1..=100 {
-        if let Some(pid_file) = paths::find_grouped_pid_filename(host_dir, group_path, comp, config_name, instance) {
-            if let Some(pid) = std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|contents| contents.trim().parse::<i32>().ok())
-                .filter(|pid| is_process_running(*pid))
-            {
-                pids.insert(pid);
-            }
-        } else if instance > instances {
-            break;
-        }
-    }
-
-    for process in sr4p::utils::find_stray_processes() {
-        if process.component.as_deref() == Some(comp)
-            && process.group_path.as_deref() == Some(group_path)
-            && process.config_file.as_deref() == config_name
-            && is_process_running(process.pid as i32)
-        {
-            pids.insert(process.pid as i32);
-        }
-    }
-
-    pids.into_iter().collect()
-}
-
 fn config_file_has_live_processes(config_file: &str) -> bool {
     let comp = detect_component(config_file);
     let mut config = Config::new();
@@ -925,6 +911,105 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     }
 
     Some(state_dir)
+}
+
+fn move_config_file(config_path: &str, source_group: Option<&str>, destination_group: &str) -> Result<PathBuf> {
+    let config_root = paths::get_user_config_dir();
+    let plan = config_ops::resolve_move(&config_root, config_path, source_group, destination_group)?;
+    let config_path = plan.source_file.to_string_lossy().into_owned();
+
+    let mut config = Config::new();
+    config.apply_component_defaults(&plan.component);
+    config.load(&config_path)?;
+    config.finalize()?;
+
+    let state = sr4p::runtime_state::get_state(&config_path);
+    if state != "clean" {
+        anyhow::bail!(
+            "Cannot move {}: it is in '{}' state; only clean, uninstantiated configs can be moved.",
+            config_path,
+            state
+        );
+    }
+
+    let live_pids = live_config_processes(
+        &plan.component,
+        &plan.source_group,
+        config.configname.as_deref(),
+        config.host_dir.as_deref(),
+        config.instances,
+    );
+    if !live_pids.is_empty() {
+        anyhow::bail!(
+            "Cannot move {} while it is running (PID {}). Stop it first.",
+            config_path,
+            live_pids[0]
+        );
+    }
+
+    let state_dir = paths::get_config_state_dir(
+        config.host_dir.as_deref(),
+        &plan.source_group,
+        &plan.component,
+        config.configname.as_deref().unwrap_or("unknown"),
+    );
+    if state_dir.exists() && std::fs::read_dir(&state_dir)?.next().transpose()?.is_some() {
+        anyhow::bail!(
+            "Cannot move {}: state directory {} is not empty. Clean the config first.",
+            config_path,
+            state_dir.display()
+        );
+    }
+
+    let source_group_root = plan.source_file.parent().and_then(std::path::Path::parent);
+    let destination_group_root = plan.destination_file.parent().and_then(std::path::Path::parent);
+    if let Some(source_group_root) = source_group_root {
+        if Some(source_group_root) != destination_group_root
+            && (source_group_root.join("default.inc").exists() || source_group_root.join("credentials.conf").exists())
+        {
+            log::warn!(
+                "Moving only the config file; source-group defaults and credentials will remain in {}.",
+                source_group_root.display()
+            );
+        }
+    }
+
+    config_ops::move_file(&plan)?;
+    Ok(plan.destination_file)
+}
+
+fn live_config_processes(
+    component: &str,
+    group_path: &str,
+    config_name: Option<&str>,
+    host_dir: Option<&str>,
+    instances: u32,
+) -> Vec<i32> {
+    let mut pids = std::collections::HashSet::new();
+    for instance in 1..=100 {
+        if let Some(pid_file) = paths::find_grouped_pid_filename(host_dir, group_path, component, config_name, instance) {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|contents| contents.trim().parse::<i32>().ok())
+                .filter(|pid| is_process_running(*pid))
+            {
+                pids.insert(pid);
+            }
+        } else if instance > instances {
+            break;
+        }
+    }
+
+    for process in sr4p::utils::find_stray_processes() {
+        if process.component.as_deref() == Some(component)
+            && process.group_path.as_deref() == Some(group_path)
+            && process.config_file.as_deref() == config_name
+            && is_process_running(process.pid as i32)
+        {
+            pids.insert(process.pid as i32);
+        }
+    }
+    pids.into_iter().collect()
 }
 
 /// Pass a flow that would not build through the logger, then hand it back.
@@ -2027,6 +2112,29 @@ async fn main() -> Result<()> {
                 destination_group.as_deref(),
             )?;
         }
+        Commands::Add {
+            source,
+            destination_group,
+        } => {
+            setup_logging(log_level, None)?;
+            let added = config_ops::add(&source, &paths::get_user_config_dir(), destination_group.as_deref())?;
+            if added.is_empty() {
+                println!("No files were added from {}.", source.display());
+            } else {
+                for path in added {
+                    println!("Added {}", path.display());
+                }
+            }
+        }
+        Commands::Move {
+            config,
+            to_group,
+            source_group,
+        } => {
+            setup_logging(log_level, None)?;
+            let destination = move_config_file(&config, source_group.as_deref(), &to_group)?;
+            println!("Moved configuration to {}", destination.display());
+        }
         Commands::Sanity {} => {
             log::warn!("Sanity not implemented");
         }
@@ -2162,6 +2270,17 @@ mod cleanup_tests {
 
         assert!(pids.contains(&(std::process::id() as i32)));
         assert!(pid_file.exists(), "detection must not remove the pid file");
+    }
+    #[test]
+    fn move_process_check_detects_live_instance_pid() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let host_dir = temp_dir.path().to_string_lossy().to_string();
+        let pid_file = paths::get_grouped_pid_filename(Some(&host_dir), "group", "subscribe", Some("moving"), 1);
+        std::fs::create_dir_all(pid_file.parent().unwrap()).unwrap();
+        std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+
+        let pids = live_config_processes("subscribe", "group", Some("moving"), Some(&host_dir), 1);
+        assert!(pids.contains(&(std::process::id() as i32)));
     }
 
     #[test]
