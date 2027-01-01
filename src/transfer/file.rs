@@ -18,10 +18,13 @@ pub fn resolve_local_source_path(msg: &Message) -> std::path::PathBuf {
         msg.base_url.clone()
     };
 
+    let is_root_path = raw_path.starts_with('/') && raw_path.trim_matches('/').is_empty();
     let clean_raw = raw_path.trim_end_matches('/');
     let clean_rel = msg.rel_path.trim_start_matches('/');
 
-    if !clean_raw.is_empty() && clean_raw != "/" {
+    if is_root_path {
+        std::path::PathBuf::from("/").join(clean_rel)
+    } else if !clean_raw.is_empty() {
         let base_p = std::path::PathBuf::from(clean_raw);
         if clean_rel.starts_with(clean_raw.trim_start_matches('/')) {
             std::path::PathBuf::from("/").join(clean_rel)
@@ -186,6 +189,16 @@ impl Transfer for FileTransfer {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn root_file_url_resolves_relative_path_from_filesystem_root() {
+        let msg = Message::new("file:/", "tmp/source/realplace/peter/po/tubby_toast");
+
+        assert_eq!(
+            resolve_local_source_path(&msg),
+            Path::new("/tmp/source/realplace/peter/po/tubby_toast")
+        );
+    }
 
     #[tokio::test]
     async fn test_file_transfer_standard_and_accel() {
