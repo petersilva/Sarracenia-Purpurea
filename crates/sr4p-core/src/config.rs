@@ -142,7 +142,7 @@ pub fn is_global_config(path: &str) -> bool {
     )
 }
 
-fn append_configs_below(directory: &Path, results: &mut Vec<String>) {
+pub fn append_configs_below(directory: &Path, results: &mut Vec<String>) {
     let pattern = directory.join("**").join("*.conf").to_string_lossy().to_string();
     if let Ok(entries) = glob::glob(&pattern) {
         let mut configs: Vec<String> = entries

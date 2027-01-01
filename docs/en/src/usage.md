@@ -109,6 +109,34 @@ between the broker user and component (for example,
 names are unchanged. Explicit `queueName` templates can use `${CONFIG_GROUP}`
 to include the dotted group path themselves.
 
+## Add and move configurations
+
+`sr4p add` copies a config file or config tree into the selected group, creating
+the group directories as needed. If the source directory contains component
+directories, its tree layout is preserved. A flat directory of `.conf` files is
+installed under `subscribe/`. Duplicate credentials already present in the
+global `credentials.conf` are copied as comments into the group's credentials
+file. Without `--destination-group`, the default group is used.
+
+```sh
+sr4p add --destination-group hpc_mirroring config/yolo
+```
+
+`sr4p move` moves config file(s) between groups. Without config arguments it
+moves all configurations; `--source-group` scopes that selection to one group.
+Each config must be clean or interactive (not running, not
+instantiated), with no files left in its state directory; running or
+instantiated flows are refused. Group-level `default.inc` and
+`credentials.conf` files are not moved, so review inherited settings after
+changing a config's group. Moving more than one configuration requires
+`--dangerWillRobinson=N`.
+
+```sh
+sr4p move --to-group hpc_mirroring post/t_dd01
+sr4p move --to-group hpc_mirroring
+sr4p move --source-group static_flow --to-group hpc_mirroring
+```
+
 ## Partitioned consumers
 
 A consumer config can use `exchangeSplit N` to run one worker per partition.

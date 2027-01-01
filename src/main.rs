@@ -3,6 +3,8 @@
 // Copyright (C) Peter Silva, 2026
 //
 
+mod config_ops;
+
 use anyhow::Result;
 use axum::{
     extract::Query,
@@ -15,8 +17,9 @@ use sr4p::flow::{sender::SenderFlow, subscribe::SubscribeFlow, Flow, Worklist};
 use sr4p::ui::{ConfigInfo, IoBackend, NativeBackend};
 use sr4p::utils::{detect_component, is_process_running, resolve_patterns, setup_logging, stop_instances, StopTarget};
 use sr4p::Config;
+use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tower_http::cors::CorsLayer;
 
@@ -107,6 +110,28 @@ enum Commands {
     Remove {
         /// Path or pattern to the configuration file(s)
         config_patterns: Vec<String>,
+        #[arg(long = "dangerWillRobinson", default_value_t = 0)]
+        danger_will_robinson: usize,
+    },
+    /// Add a config file or config tree to the active sr4p config directory
+    Add {
+        /// Source config file or directory
+        source: PathBuf,
+        /// Destination group (defaults to the default group); created if needed
+        #[arg(long, value_name = "GROUP")]
+        destination_group: Option<String>,
+    },
+    /// Move clean or interactive configuration file(s) into another group (group defaults/credentials stay in place)
+    Move {
+        /// Configuration path, group, or pattern (defaults to all configurations)
+        config_patterns: Vec<String>,
+        /// Destination group (created if needed)
+        #[arg(long = "to-group", alias = "destination-group", value_name = "GROUP")]
+        to_group: String,
+        /// Source group; omitted paths may include their group before the component
+        #[arg(long, value_name = "GROUP")]
+        source_group: Option<String>,
+        /// Confirm moving multiple configurations
         #[arg(long = "dangerWillRobinson", default_value_t = 0)]
         danger_will_robinson: usize,
     },
@@ -683,41 +708,6 @@ async fn retry_declarations_after_failure(
     *retry_delay = (*retry_delay * 2).min(max_retry_delay);
 }
 
-fn live_config_processes(
-    comp: &str,
-    group_path: &str,
-    config_name: Option<&str>,
-    host_dir: Option<&str>,
-    instances: u32,
-) -> Vec<i32> {
-    let mut pids = std::collections::HashSet::new();
-    for instance in 1..=100 {
-        if let Some(pid_file) = paths::find_grouped_pid_filename(host_dir, group_path, comp, config_name, instance) {
-            if let Some(pid) = std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|contents| contents.trim().parse::<i32>().ok())
-                .filter(|pid| is_process_running(*pid))
-            {
-                pids.insert(pid);
-            }
-        } else if instance > instances {
-            break;
-        }
-    }
-
-    for process in sr4p::utils::find_stray_processes() {
-        if process.component.as_deref() == Some(comp)
-            && process.group_path.as_deref() == Some(group_path)
-            && process.config_file.as_deref() == config_name
-            && is_process_running(process.pid as i32)
-        {
-            pids.insert(process.pid as i32);
-        }
-    }
-
-    pids.into_iter().collect()
-}
-
 fn config_file_has_live_processes(config_file: &str) -> bool {
     let comp = detect_component(config_file);
     let mut config = Config::new();
@@ -925,6 +915,178 @@ async fn cleanup_config(config_file: &str) -> Option<PathBuf> {
     }
 
     Some(state_dir)
+}
+
+fn validate_move_plan(plan: &config_ops::MovePlan) -> Result<()> {
+    let config_path = plan.source_file.to_string_lossy().into_owned();
+
+    let mut config = Config::new();
+    config.apply_component_defaults(&plan.component);
+    config.load(&config_path)?;
+    config.finalize()?;
+
+    let state = sr4p::runtime_state::get_state(&config_path);
+    if state != "clean" && state != "inte" {
+        anyhow::bail!(
+            "Cannot move {}: it is in '{}' state; only clean or interactive configs can be moved.",
+            config_path,
+            state
+        );
+    }
+
+    let live_pids = live_config_processes(
+        &plan.component,
+        &plan.source_group,
+        config.configname.as_deref(),
+        config.host_dir.as_deref(),
+        config.instances,
+    );
+    if !live_pids.is_empty() {
+        anyhow::bail!(
+            "Cannot move {} while it is running (PID {}). Stop it first.",
+            config_path,
+            live_pids[0]
+        );
+    }
+
+    let state_dir = paths::get_config_state_dir(
+        config.host_dir.as_deref(),
+        &plan.source_group,
+        &plan.component,
+        config.configname.as_deref().unwrap_or("unknown"),
+    );
+    if state_dir.exists() && std::fs::read_dir(&state_dir)?.next().transpose()?.is_some() {
+        anyhow::bail!(
+            "Cannot move {}: state directory {} is not empty. Clean the config first.",
+            config_path,
+            state_dir.display()
+        );
+    }
+
+    let source_group_root = plan.source_file.parent().and_then(std::path::Path::parent);
+    let destination_group_root = plan.destination_file.parent().and_then(std::path::Path::parent);
+    if let Some(source_group_root) = source_group_root {
+        if Some(source_group_root) != destination_group_root
+            && (source_group_root.join("default.inc").exists() || source_group_root.join("credentials.conf").exists())
+        {
+            log::warn!(
+                "Moving only the config file; source-group defaults and credentials will remain in {}.",
+                source_group_root.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn move_configs(
+    config_patterns: Vec<String>,
+    source_group: Option<&str>,
+    destination_group: &str,
+    danger_will_robinson: usize,
+) -> Result<()> {
+    let config_root = paths::get_user_config_dir();
+    move_configs_with_root(
+        config_root,
+        config_patterns,
+        source_group,
+        destination_group,
+        danger_will_robinson,
+    )
+}
+
+fn move_configs_with_root(
+    config_root: PathBuf,
+    config_patterns: Vec<String>,
+    source_group: Option<&str>,
+    destination_group: &str,
+    danger_will_robinson: usize,
+) -> Result<()> {
+    let mut configs = if config_patterns.is_empty() {
+        let mut configs = Vec::new();
+        sr4p::config::append_configs_below(&config_root, &mut configs);
+        configs
+    } else {
+        resolve_patterns(config_patterns, "subscribe")
+    };
+    if let Some(source_group) = source_group {
+        let normalized = config_ops::normalized_group(Some(source_group))?;
+        let group_dir = config_root.join(&normalized);
+        configs.retain(|path| {
+            let path = Path::new(path);
+            if path.is_absolute() {
+                path.starts_with(&group_dir)
+            } else {
+                // Relative paths are relative to the source group root.
+                true
+            }
+        });
+    }
+    if configs.is_empty() {
+        anyhow::bail!("No configuration files matched the move request.");
+    }
+    if configs.len() > 1 && danger_will_robinson != configs.len() {
+        log::error!(
+            "specify --dangerWillRobinson={} to move multiple configs when > 1 involved. (actual: {}, given: {})",
+            configs.len(),
+            configs.len(),
+            danger_will_robinson
+        );
+        return Ok(());
+    }
+
+    // Preflight every selected configuration before moving any of them.
+    let mut plans = Vec::new();
+    for config in &configs {
+        let plan = config_ops::resolve_move(&config_root, config, source_group, destination_group)?;
+        validate_move_plan(&plan)?;
+        plans.push(plan);
+    }
+    for plan in &plans {
+        match fs::symlink_metadata(&plan.destination_file) {
+            Ok(_) => anyhow::bail!("destination already exists: {}", plan.destination_file.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for plan in plans {
+        config_ops::move_file(&plan)?;
+        println!("Moved {} to {}", plan.source_file.display(), plan.destination_file.display());
+    }
+    Ok(())
+}
+
+fn live_config_processes(
+    component: &str,
+    group_path: &str,
+    config_name: Option<&str>,
+    host_dir: Option<&str>,
+    instances: u32,
+) -> Vec<i32> {
+    let mut pids = std::collections::HashSet::new();
+    for instance in 1..=100 {
+        if let Some(pid_file) = paths::find_grouped_pid_filename(host_dir, group_path, component, config_name, instance) {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|contents| contents.trim().parse::<i32>().ok())
+                .filter(|pid| is_process_running(*pid))
+            {
+                pids.insert(pid);
+            }
+        } else if instance > instances {
+            break;
+        }
+    }
+
+    for process in sr4p::utils::find_stray_processes() {
+        if process.component.as_deref() == Some(component)
+            && process.group_path.as_deref() == Some(group_path)
+            && process.config_file.as_deref() == config_name
+            && is_process_running(process.pid as i32)
+        {
+            pids.insert(process.pid as i32);
+        }
+    }
+    pids.into_iter().collect()
 }
 
 /// Pass a flow that would not build through the logger, then hand it back.
@@ -2027,6 +2189,29 @@ async fn main() -> Result<()> {
                 destination_group.as_deref(),
             )?;
         }
+        Commands::Add {
+            source,
+            destination_group,
+        } => {
+            setup_logging(log_level, None)?;
+            let added = config_ops::add(&source, &paths::get_user_config_dir(), destination_group.as_deref())?;
+            if added.is_empty() {
+                println!("No files were added from {}.", source.display());
+            } else {
+                for path in added {
+                    println!("Added {}", path.display());
+                }
+            }
+        }
+        Commands::Move {
+            config_patterns,
+            to_group,
+            source_group,
+            danger_will_robinson,
+        } => {
+            setup_logging(log_level, None)?;
+            move_configs(config_patterns, source_group.as_deref(), &to_group, danger_will_robinson)?;
+        }
         Commands::Sanity {} => {
             log::warn!("Sanity not implemented");
         }
@@ -2163,6 +2348,17 @@ mod cleanup_tests {
         assert!(pids.contains(&(std::process::id() as i32)));
         assert!(pid_file.exists(), "detection must not remove the pid file");
     }
+    #[test]
+    fn move_process_check_detects_live_instance_pid() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let host_dir = temp_dir.path().to_string_lossy().to_string();
+        let pid_file = paths::get_grouped_pid_filename(Some(&host_dir), "group", "subscribe", Some("moving"), 1);
+        std::fs::create_dir_all(pid_file.parent().unwrap()).unwrap();
+        std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+
+        let pids = live_config_processes("subscribe", "group", Some("moving"), Some(&host_dir), 1);
+        assert!(pids.contains(&(std::process::id() as i32)));
+    }
 
     #[test]
     fn status_ignores_unrelated_files_when_detecting_declared_state() {
@@ -2254,5 +2450,72 @@ async fn handle_action(
     match backend.execute_action(&payload.action, &payload.target).await {
         Ok(output) => Ok(output),
         Err(e) => Err((axum::http::StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    use std::fs;
+
+    fn write_config(config_root: &Path, relative: &str, contents: &str) {
+        let path = config_root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn move_with_no_patterns_moves_all_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "subscribe/foo.conf", "broker amqp://localhost:5672/\n");
+        write_config(&config_dir, "g1/subscribe/bar.conf", "broker amqp://localhost:5672/\n");
+
+        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 2).unwrap();
+
+        assert!(!config_dir.join("subscribe/foo.conf").exists());
+        assert!(!config_dir.join("g1/subscribe/bar.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/subscribe/foo.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/subscribe/bar.conf").exists());
+    }
+
+    #[test]
+    fn move_with_source_group_scopes_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "g1/subscribe/foo.conf", "broker amqp://localhost:5672/\n");
+        write_config(&config_dir, "g2/subscribe/bar.conf", "broker amqp://localhost:5672/\n");
+
+        move_configs_with_root(config_dir.clone(), vec![], Some("g1"), "hpc-mirroring", 0).unwrap();
+
+        assert!(!config_dir.join("g1/subscribe/foo.conf").exists());
+        assert!(config_dir.join("g2/subscribe/bar.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/subscribe/foo.conf").exists());
+        assert!(!config_dir.join("hpc-mirroring/subscribe/bar.conf").exists());
+    }
+
+    #[test]
+    fn move_allows_interactive_post_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "post/foo.conf", "post_broker amqp://localhost:5672/\n");
+
+        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 0).unwrap();
+
+        assert!(!config_dir.join("post/foo.conf").exists());
+        assert!(config_dir.join("hpc-mirroring/post/foo.conf").exists());
+    }
+
+    #[test]
+    fn move_preflights_destinations_before_moving() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        write_config(&config_dir, "subscribe/foo.conf", "broker amqp://localhost:5672/\n");
+        let destination = config_dir.join("hpc-mirroring/subscribe/foo.conf");
+        fs::create_dir_all(&destination).unwrap();
+
+        let result = move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 1);
+        assert!(result.is_err());
+        assert!(config_dir.join("subscribe/foo.conf").exists());
     }
 }
