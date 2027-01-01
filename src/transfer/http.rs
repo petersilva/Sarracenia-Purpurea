@@ -4,6 +4,7 @@
 //
 
 use crate::block::Blocks;
+use crate::config::tls::TlsRigour;
 use crate::message::Message;
 use crate::transfer::Transfer;
 use crate::utils::redact_url;
@@ -17,10 +18,22 @@ pub struct HttpTransfer {
 }
 
 impl HttpTransfer {
-    pub fn new() -> Self {
-        Self {
-            client: reqwest::Client::new(),
+    pub fn new(tls_rigour: TlsRigour) -> anyhow::Result<Self> {
+        let mut builder = reqwest::Client::builder();
+        match tls_rigour {
+            TlsRigour::Lax => {
+                builder = builder
+                    .danger_accept_invalid_certs(true)
+                    .danger_accept_invalid_hostnames(true);
+            }
+            TlsRigour::Normal => {}
+            TlsRigour::Strict => {
+                builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_2);
+            }
         }
+        Ok(Self {
+            client: builder.build()?,
+        })
     }
 }
 
@@ -125,8 +138,16 @@ impl Transfer for HttpTransfer {
 mod tests {
     use super::*;
     use crate::block::{BlockManifestEntry, Blocks};
+    use crate::config::tls::TlsRigour;
     use std::collections::BTreeMap;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn tls_rigour_builds_http_clients() {
+        for rigour in [TlsRigour::Lax, TlsRigour::Normal, TlsRigour::Strict] {
+            HttpTransfer::new(rigour).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn get_requests_and_writes_only_the_inplace_block_range() {
@@ -173,7 +194,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let local_file = dir.path().join("block.part");
-        let downloaded = HttpTransfer::new().get(&message, &local_file).await.unwrap();
+        let downloaded = HttpTransfer::new(TlsRigour::Normal)
+            .unwrap()
+            .get(&message, &local_file)
+            .await
+            .unwrap();
         server.await.unwrap();
 
         assert_eq!(downloaded, 3);

@@ -775,7 +775,7 @@ pub trait Flow: Send + Sync {
                 }
             }
 
-            if let Some(transfer) = get_transfer(&scheme, config) {
+            if let Some(transfer) = get_transfer(&scheme, config)? {
                 let dest_dir = m
                     .delete_on_post
                     .get("_dest_dir")

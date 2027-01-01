@@ -70,6 +70,7 @@ impl MothPublisher {
         let mut broker = Broker::parse(&cred.url.to_string())?;
         broker.user = Some(cred.url.username().to_string());
         broker.password = cred.url.password().map(String::from);
+        broker.tls_rigour = p_cfg.tls_rigour;
         // Preserve the publisher's existing short startup/reconnect deadline,
         // while allowing a smaller configured timeout to shorten it.
         let connection_timeout = if config.timeout.is_zero() {

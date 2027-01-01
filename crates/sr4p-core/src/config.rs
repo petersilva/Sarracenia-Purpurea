@@ -17,6 +17,7 @@ pub mod paths;
 pub mod publisher;
 pub mod state;
 pub mod subscription;
+pub mod tls;
 pub mod variable_expansion;
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ mod config_test;
 use credentials::{Credential, CredentialDb};
 use publisher::Publisher;
 use subscription::{Binding, Subscription};
+pub use tls::TlsRigour;
 
 const DEFAULT_QUEUE_NAME: &str = "q_${BROKER_USER}.${COMPONENT}.${CONFIG}.${QUEUESHARE}";
 
@@ -314,6 +316,9 @@ pub struct Config {
     pub configname: Option<String>,
     pub base_dir: Option<PathBuf>,
     pub broker: Option<Broker>,
+    /// TLS verification policy inherited by broker subscriptions and publishers.
+    #[serde(default)]
+    pub tls_rigour: TlsRigour,
     /// True while the current `broker` has not yet been snapshotted into a subscription.
     /// A later `broker` directive replaces an unresolved broker, matching Python sr3; a broker
     /// already bound by a `subtopic`/`topic` remains in `subscriptions`.
@@ -483,6 +488,7 @@ impl Default for Config {
             configname: None,
             base_dir: None,
             broker: None,
+            tls_rigour: TlsRigour::Normal,
             broker_unresolved: false,
             buffer_size: 4192,
             exchange: "xpublic".to_string(),
@@ -998,6 +1004,20 @@ impl Config {
             };
 
             let _result = match k {
+                "tlsRigour" | "tls_rigour" => {
+                    if let Some(ref val) = v {
+                        self.tls_rigour = val.parse().map_err(|error: String| ConfigError::ParseContext {
+                            file: filename.to_string(),
+                            line: line_no,
+                            message: error,
+                        })?;
+                        self.options.insert("tlsRigour".to_string(), self.tls_rigour.to_string());
+                        for subscription in &mut self.subscriptions {
+                            subscription.queue.tls_rigour = self.tls_rigour;
+                        }
+                    }
+                    Ok(())
+                }
                 "admin" => {
                     if let Some(ref val) = v {
                         self.admin = Some(Broker::parse(val).map_err(|e| ConfigError::ParseContext {
@@ -1803,6 +1823,7 @@ impl Config {
                         sub.queue.message_count_in_flight_receive_max = self.message_count_in_flight_receive_max;
                         sub.queue.declare = self.queue_declare;
                         sub.queue.bind = self.queue_bind;
+                        sub.queue.tls_rigour = self.tls_rigour;
                         found = true;
                         break;
                     }
@@ -1818,6 +1839,7 @@ impl Config {
                 new_sub.queue.message_count_in_flight_receive_max = self.message_count_in_flight_receive_max;
                 new_sub.queue.declare = self.queue_declare;
                 new_sub.queue.bind = self.queue_bind;
+                new_sub.queue.tls_rigour = self.tls_rigour;
                 self.subscriptions.push(new_sub);
             }
         }
@@ -1854,6 +1876,7 @@ impl Config {
             publ.base_dir = self.post_base_dir.clone();
             publ.base_url = self.post_base_url.clone();
             publ.message_debug_dump = self.message_debug_dump;
+            publ.tls_rigour = self.tls_rigour;
 
             if !self.publishers.contains(&publ) {
                 self.publishers.push(publ);
