@@ -9,7 +9,7 @@ use crate::message::Message;
 use crate::Config;
 use async_trait::async_trait;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub struct SimpleDiskQueue {
@@ -176,6 +176,44 @@ impl QueueFile {
             staging,
         })
     }
+}
+
+/// Remove retry queue files for a configuration during explicit cleanup.
+///
+/// Cleanup intentionally abandons pending retry work, including active,
+/// pending, and orphan-adoption queue files. Temporary files left by an
+/// interrupted atomic write are removed too; unrelated state files are kept.
+pub fn cleanup_queue_files(cache_dir: &Path) -> anyhow::Result<usize> {
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let queue_name = name.strip_suffix(".tmp").unwrap_or(name);
+        let queue_name = if name.ends_with(".tmp") {
+            format!("{queue_name}.json")
+        } else {
+            queue_name.to_string()
+        };
+        if QueueFile::parse(&queue_name).is_some() {
+            std::fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+
+    Ok(removed)
 }
 
 /// Build the file name of a retry queue.
@@ -1023,6 +1061,30 @@ mod tests {
         }
         assert!(QueueFile::parse("unrelated.json").is_none());
         assert!(QueueFile::parse("post_retry_001_bogus.json").is_none());
+    }
+
+    #[test]
+    fn cleanup_removes_retry_queues_but_preserves_unrelated_state() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let queue_names = [
+            "post_retry_001.json",
+            "post_retry_001_pending.json",
+            "work_retry_pid4242.json",
+            "post_retry_002_adopt_001.json",
+            "post_retry_002_pending_adopt_old.json",
+            "work_retry_003.tmp",
+        ];
+        for name in queue_names {
+            std::fs::write(temp_dir.path().join(name), "[]").unwrap();
+        }
+        let unrelated = temp_dir.path().join("subscriptions.json");
+        std::fs::write(&unrelated, "[]").unwrap();
+
+        assert_eq!(cleanup_queue_files(temp_dir.path()).unwrap(), queue_names.len());
+        for name in queue_names {
+            assert!(!temp_dir.path().join(name).exists(), "{name} should be removed");
+        }
+        assert!(unrelated.exists());
     }
 
     /// A message reloaded from a queue file must be the message that was

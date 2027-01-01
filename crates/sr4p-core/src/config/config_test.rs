@@ -1610,6 +1610,7 @@ fn test_subscriptions_persistence() {
     let state_path = cache_dir.join("subscribe/test/subscriptions.json");
     println!("Checking state path: {:?}", state_path);
     assert!(state_path.exists());
+    assert!(state_path.parent().unwrap().join(state::DECLARED_STATE_FILE).exists());
 
     // Reload
     let mut config2 = Config::default();

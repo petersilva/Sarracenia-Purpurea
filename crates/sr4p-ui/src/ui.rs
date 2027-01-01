@@ -134,7 +134,7 @@ fn config_state_color(state: &str) -> egui::Color32 {
         "stop" | "stopped" | "disabled" => egui::Color32::from_rgb(100, 100, 200),
         "part" | "partial" | "inte" | "intermediate" | "retr" | "retry" | "lag" => egui::Color32::from_rgb(200, 200, 100),
         "crashed" | "down" | "hung" | "missing" => egui::Color32::from_rgb(200, 100, 100),
-        "new" | "idle" => egui::Color32::LIGHT_GRAY,
+        "clean" | "new" | "idle" => egui::Color32::LIGHT_GRAY,
         _ => egui::Color32::LIGHT_GRAY,
     }
 }
@@ -165,7 +165,7 @@ fn draw_status_legend(painter: &egui::Painter, graph_rect: egui::Rect, text_colo
         ("stop / stopped / disabled", "stop"),
         ("part / partial / inte / retr / lag", "inte"),
         ("crashed / down / hung / missing / (ERR)", "hung"),
-        ("new / idle / other", "new"),
+        ("clean / idle / other", "clean"),
     ];
     let chip_width = panel_width - 16.0;
     for (row, (label, state)) in entries.iter().enumerate() {
@@ -791,7 +791,7 @@ impl SshBackend {
                 let state = states
                     .get(&config_status_key(&config.group_path, &component, name))
                     .cloned()
-                    .unwrap_or_else(|| "new".to_string());
+                    .unwrap_or_else(|| "clean".to_string());
                 config_info_from_config(&config, &file_path, &component, state, Some(&self.storage_namespace))
             })
             .collect();

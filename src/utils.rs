@@ -488,13 +488,7 @@ pub fn get_state(config_file: &str) -> String {
         }
     }
 
-    let state_exists = if state_dir.exists() {
-        std::fs::read_dir(&state_dir)
-            .map(|mut entries| entries.next().is_some())
-            .unwrap_or(false)
-    } else {
-        false
-    };
+    let has_declared_state = crate::config::state::has_declared_state(&state_dir);
 
     let is_interactive = (comp == "post" || comp == "cpost") && config.sleep.is_zero();
 
@@ -503,10 +497,10 @@ pub fn get_state(config_file: &str) -> String {
     } else if instances_requested == 0 && running_count == 0 {
         if is_interactive {
             "inte".to_string()
-        } else if state_exists {
+        } else if has_declared_state {
             "stop".to_string()
         } else {
-            "new".to_string()
+            "clean".to_string()
         }
     } else if running_count == 0 {
         if is_interactive {

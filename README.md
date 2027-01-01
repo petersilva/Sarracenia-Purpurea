@@ -32,6 +32,8 @@ new features.
    * shim library supports MQTT.
    * is completely async, using mature tokio crate.
      * rust shim likely better suited for multi-thread use.
+   * Component defaults are explicit, placed in default.inc in each directory.
+     * users can override component defaults if they wish.
    * was researched to be idiomatic rust, and use rust conventions.
      * internal vars do not use camel\_case for example.
    * improved directory tree walks:
