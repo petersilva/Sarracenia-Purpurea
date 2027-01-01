@@ -1330,6 +1330,25 @@ fn tls_rigour_config_applies_to_publishers() {
 }
 
 #[test]
+fn log_rotation_options_use_count_and_duration_types() {
+    let mut config = Config::default();
+    assert_eq!(config.log_rotate_count, 5);
+    assert_eq!(config.log_rotate_interval, std::time::Duration::from_secs(86_400));
+
+    config
+        .parse_string("logRotateCount 3\nlogRotateInterval 2h", "test.conf")
+        .unwrap();
+    assert_eq!(config.log_rotate_count, 3);
+    assert_eq!(config.log_rotate_interval, std::time::Duration::from_secs(7_200));
+
+    config
+        .parse_string("log_rotate 7\nlog_rotate_interval 5m", "aliases.conf")
+        .unwrap();
+    assert_eq!(config.log_rotate_count, 7);
+    assert_eq!(config.log_rotate_interval, std::time::Duration::from_secs(300));
+}
+
+#[test]
 fn test_filename_option() {
     let mut config = Config::default();
     config.component = "subscribe".to_string();

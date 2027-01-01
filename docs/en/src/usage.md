@@ -37,6 +37,11 @@ Differences from sr3 (the Python implementation):
  * cpost, and cpump do not call the c version, but are aliases for the built-in rust post.
    They are present so tests and legacy configurations work unchanged, but use of the components is deprecated.
 
+ * `logRotateInterval` is a duration (default `1d`); it controls when a daemon's active log
+   is closed, archived, and reopened. `logRotateCount` (default `5`) limits retained archives;
+   `0` keeps all archives. Setting the interval to `0` disables timed rotation. When `logMetrics`
+   is enabled, timestamped metrics archives use the same interval and retention count.
+
   * mqtt: new settings replace the (mosquitto broker specific, and therfore non-standard) max\_inflight\_messages setting
     used in the python implementation.
 

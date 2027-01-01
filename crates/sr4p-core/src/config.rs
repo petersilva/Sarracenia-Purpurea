@@ -305,6 +305,14 @@ fn default_block_size() -> u64 {
     1
 }
 
+fn default_log_rotate_count() -> u32 {
+    5
+}
+
+fn default_log_rotate_interval() -> std::time::Duration {
+    std::time::Duration::from_secs(24 * 60 * 60)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub appname: String,
@@ -385,6 +393,12 @@ pub struct Config {
     pub max_inflight_messages: u32,
 
     pub log_level: String,
+    /// Maximum archived flow logs and metrics files to retain; zero means unlimited.
+    #[serde(default = "default_log_rotate_count")]
+    pub log_rotate_count: u32,
+    /// Time between flow-log rollovers; zero disables timed rollover.
+    #[serde(default = "default_log_rotate_interval")]
+    pub log_rotate_interval: std::time::Duration,
     pub buffer_size: u64,
 
     #[serde(skip)]
@@ -533,6 +547,8 @@ impl Default for Config {
             message_rate_max: 0.0,
             message_debug_dump: false,
             log_level: "info".to_string(),
+            log_rotate_count: default_log_rotate_count(),
+            log_rotate_interval: default_log_rotate_interval(),
             credentials: CredentialDb::new(),
             subscriptions: Vec::new(),
             publishers: Vec::new(),
@@ -1675,6 +1691,18 @@ impl Config {
                 "logLevel" | "loglevel" => {
                     if let Some(ref val) = v {
                         self.log_level = val.to_string();
+                    }
+                    Ok(())
+                }
+                "logRotateCount" | "logRotate" | "log_rotate" | "logdays" | "lr_backupCount" => {
+                    if let Some(ref val) = v {
+                        self.log_rotate_count = parse_count(val);
+                    }
+                    Ok(())
+                }
+                "logRotateInterval" | "logRotate_interval" | "log_rotate_interval" | "lr_interval" => {
+                    if let Some(ref val) = v {
+                        self.log_rotate_interval = parse_duration(val);
                     }
                     Ok(())
                 }

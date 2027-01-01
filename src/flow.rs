@@ -1627,7 +1627,25 @@ pub trait Flow: Send + Sync {
                 }
 
                 if let Ok(json) = serde_json::to_string_pretty(&*metrics) {
-                    let _ = std::fs::write(metrics_file, json);
+                    if let Err(error) = std::fs::write(&metrics_file, &json) {
+                        crate::warn!("Failed to write metrics file {}: {}", metrics_file.display(), error);
+                    }
+                    let config = self.config();
+                    if config
+                        .options
+                        .get("logMetrics")
+                        .map(|value| crate::config::is_true(value))
+                        .unwrap_or(false)
+                    {
+                        if let Err(error) = crate::utils::append_metrics_archive(
+                            &metrics_file,
+                            &json,
+                            config.log_rotate_interval,
+                            config.log_rotate_count,
+                        ) {
+                            crate::warn!("Failed to append metrics archive for {}: {}", metrics_file.display(), error);
+                        }
+                    }
                 }
             }
         }
