@@ -45,7 +45,7 @@ struct Cli {
     #[arg(long = "dangerWillRobinson", global = true, default_value_t = 0)]
     danger_will_robinson: usize,
 
-    /// Overwrite existing v3 configurations when converting
+    /// Overwrite existing files when converting, adding, or moving
     #[arg(long, global = true)]
     wololo: bool,
 
@@ -983,6 +983,7 @@ fn move_configs(
     source_group: Option<&str>,
     destination_group: &str,
     danger_will_robinson: usize,
+    overwrite: bool,
 ) -> Result<()> {
     let config_root = paths::get_user_config_dir();
     move_configs_with_root(
@@ -991,6 +992,7 @@ fn move_configs(
         source_group,
         destination_group,
         danger_will_robinson,
+        overwrite,
     )
 }
 
@@ -1000,6 +1002,7 @@ fn move_configs_with_root(
     source_group: Option<&str>,
     destination_group: &str,
     danger_will_robinson: usize,
+    overwrite: bool,
 ) -> Result<()> {
     let mut configs = if config_patterns.is_empty() {
         let mut configs = Vec::new();
@@ -1041,15 +1044,17 @@ fn move_configs_with_root(
         validate_move_plan(&plan)?;
         plans.push(plan);
     }
-    for plan in &plans {
-        match fs::symlink_metadata(&plan.destination_file) {
-            Ok(_) => anyhow::bail!("destination already exists: {}", plan.destination_file.display()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+    if !overwrite {
+        for plan in &plans {
+            match fs::symlink_metadata(&plan.destination_file) {
+                Ok(_) => anyhow::bail!("destination already exists: {}", plan.destination_file.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     for plan in plans {
-        config_ops::move_file(&plan)?;
+        config_ops::move_file(&plan, overwrite)?;
         println!("Moved {} to {}", plan.source_file.display(), plan.destination_file.display());
     }
     Ok(())
@@ -2194,7 +2199,7 @@ async fn main() -> Result<()> {
             destination_group,
         } => {
             setup_logging(log_level, None)?;
-            let added = config_ops::add(&source, &paths::get_user_config_dir(), destination_group.as_deref())?;
+            let added = config_ops::add(&source, &paths::get_user_config_dir(), destination_group.as_deref(), wololo)?;
             if added.is_empty() {
                 println!("No files were added from {}.", source.display());
             } else {
@@ -2210,7 +2215,13 @@ async fn main() -> Result<()> {
             danger_will_robinson,
         } => {
             setup_logging(log_level, None)?;
-            move_configs(config_patterns, source_group.as_deref(), &to_group, danger_will_robinson)?;
+            move_configs(
+                config_patterns,
+                source_group.as_deref(),
+                &to_group,
+                danger_will_robinson,
+                wololo,
+            )?;
         }
         Commands::Sanity {} => {
             log::warn!("Sanity not implemented");
@@ -2471,7 +2482,7 @@ mod move_tests {
         write_config(&config_dir, "subscribe/foo.conf", "broker amqp://localhost:5672/\n");
         write_config(&config_dir, "g1/subscribe/bar.conf", "broker amqp://localhost:5672/\n");
 
-        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 2).unwrap();
+        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 2, false).unwrap();
 
         assert!(!config_dir.join("subscribe/foo.conf").exists());
         assert!(!config_dir.join("g1/subscribe/bar.conf").exists());
@@ -2486,7 +2497,7 @@ mod move_tests {
         write_config(&config_dir, "g1/subscribe/foo.conf", "broker amqp://localhost:5672/\n");
         write_config(&config_dir, "g2/subscribe/bar.conf", "broker amqp://localhost:5672/\n");
 
-        move_configs_with_root(config_dir.clone(), vec![], Some("g1"), "hpc-mirroring", 0).unwrap();
+        move_configs_with_root(config_dir.clone(), vec![], Some("g1"), "hpc-mirroring", 0, false).unwrap();
 
         assert!(!config_dir.join("g1/subscribe/foo.conf").exists());
         assert!(config_dir.join("g2/subscribe/bar.conf").exists());
@@ -2500,7 +2511,7 @@ mod move_tests {
         let config_dir = dir.path().join("config");
         write_config(&config_dir, "post/foo.conf", "post_broker amqp://localhost:5672/\n");
 
-        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 0).unwrap();
+        move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 0, false).unwrap();
 
         assert!(!config_dir.join("post/foo.conf").exists());
         assert!(config_dir.join("hpc-mirroring/post/foo.conf").exists());
@@ -2514,7 +2525,7 @@ mod move_tests {
         let destination = config_dir.join("hpc-mirroring/subscribe/foo.conf");
         fs::create_dir_all(&destination).unwrap();
 
-        let result = move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 1);
+        let result = move_configs_with_root(config_dir.clone(), vec![], None, "hpc-mirroring", 1, false);
         assert!(result.is_err());
         assert!(config_dir.join("subscribe/foo.conf").exists());
     }

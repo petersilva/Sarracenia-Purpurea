@@ -364,9 +364,10 @@ fn rollback_add(staged: &[StagedFile], created_directories: &[PathBuf]) {
 }
 
 /// Copy a config file or config tree into a group. Existing config files are
-/// never overwritten; credentials are merged and duplicate global entries are
-/// commented out in the added group credentials file.
-pub fn add(source: &Path, config_root: &Path, destination_group: Option<&str>) -> Result<Vec<PathBuf>> {
+/// never overwritten unless `overwrite` is set; credentials are merged and
+/// duplicate global entries are commented out in the added group credentials
+/// file.
+pub fn add(source: &Path, config_root: &Path, destination_group: Option<&str>, overwrite: bool) -> Result<Vec<PathBuf>> {
     let group = normalized_group(destination_group)?;
     require_local_config_root(config_root)?;
     fs::create_dir_all(config_root).with_context(|| format!("creating config root {}", config_root.display()))?;
@@ -435,10 +436,11 @@ pub fn add(source: &Path, config_root: &Path, destination_group: Option<&str>) -
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => return Err(error.into()),
                 };
-                if destination_metadata
-                    .as_ref()
-                    .map(|metadata| metadata.file_type().is_symlink())
-                    .unwrap_or(false)
+                if !overwrite
+                    && destination_metadata
+                        .as_ref()
+                        .map(|metadata| metadata.file_type().is_symlink())
+                        .unwrap_or(false)
                 {
                     bail!("refusing to overwrite symlink {}", destination.display());
                 }
@@ -447,7 +449,7 @@ pub fn add(source: &Path, config_root: &Path, destination_group: Option<&str>) -
                 } else {
                     None
                 };
-                if destination_metadata.is_some() && !is_group_credentials {
+                if destination_metadata.is_some() && !is_group_credentials && !overwrite {
                     bail!("{} already exists; refusing to overwrite it", destination.display());
                 }
                 if source.canonicalize().ok().as_deref() == destination.canonicalize().ok().as_deref() {
@@ -715,11 +717,13 @@ pub fn resolve_move(
     })
 }
 
-pub fn move_file(plan: &MovePlan) -> Result<()> {
-    match fs::symlink_metadata(&plan.destination_file) {
-        Ok(_) => bail!("destination already exists: {}", plan.destination_file.display()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+pub fn move_file(plan: &MovePlan, overwrite: bool) -> Result<()> {
+    if !overwrite {
+        match fs::symlink_metadata(&plan.destination_file) {
+            Ok(_) => bail!("destination already exists: {}", plan.destination_file.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     let parent = plan
         .destination_file
@@ -751,7 +755,7 @@ mod tests {
         fs::write(source.join("one.conf"), "broker amqp://example/").unwrap();
         fs::write(source.join("default.inc"), "sleep 30").unwrap();
 
-        let copied = add(&source, &config_root, Some("examples/demo")).unwrap();
+        let copied = add(&source, &config_root, Some("examples/demo"), false).unwrap();
 
         assert!(config_root.join("examples/demo/subscribe/one.conf").exists());
         assert!(config_root.join("examples/demo/default.inc").exists());
@@ -778,7 +782,7 @@ mod tests {
         )
         .unwrap();
 
-        add(&source, &config_root, Some("examples/feed")).unwrap();
+        add(&source, &config_root, Some("examples/feed"), false).unwrap();
 
         let group = config_root.join("examples/feed");
         assert!(group.join("post/feed.conf").exists());
@@ -799,9 +803,29 @@ mod tests {
         fs::create_dir_all(source.parent().unwrap()).unwrap();
         fs::write(&source, "post_broker amqp://example/").unwrap();
 
-        add(&source, &config_root, Some("examples")).unwrap();
+        add(&source, &config_root, Some("examples"), false).unwrap();
 
         assert!(config_root.join("examples/post/feed.conf").exists());
+    }
+
+    #[test]
+    fn add_overwrite_replaces_existing_destination() {
+        let temp = tempdir().unwrap();
+        let config_root = temp.path().join("config");
+        let source = temp.path().join("example");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("one.conf"), "broker amqp://example/").unwrap();
+
+        let destination = config_root.join("examples/demo/subscribe/one.conf");
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&destination, "old content").unwrap();
+
+        // Without overwrite the add is refused.
+        assert!(add(&source, &config_root, Some("examples/demo"), false).is_err());
+
+        // With overwrite the existing destination is replaced.
+        add(&source, &config_root, Some("examples/demo"), true).unwrap();
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "broker amqp://example/");
     }
 
     #[test]
@@ -816,7 +840,7 @@ mod tests {
         assert_eq!(plan.source_group, "static_flow");
         assert_eq!(plan.component, "post");
         assert_eq!(plan.destination_file, config_root.join("hpc-mirroring/post/feed.conf"));
-        move_file(&plan).unwrap();
+        move_file(&plan, false).unwrap();
         assert!(!source.exists());
         assert!(plan.destination_file.exists());
 
@@ -824,7 +848,30 @@ mod tests {
         fs::create_dir_all(collision_destination.parent().unwrap()).unwrap();
         fs::write(&collision_destination, "already here").unwrap();
         let collision = resolve_move(&config_root, "hpc-mirroring/post/feed", None, "other-group").unwrap();
-        assert!(move_file(&collision).is_err());
+        assert!(move_file(&collision, false).is_err());
+    }
+
+    #[test]
+    fn move_file_overwrite_replaces_existing_destination() {
+        let temp = tempdir().unwrap();
+        let config_root = temp.path().join("config");
+        let source = config_root.join("static_flow/post/feed.conf");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "sleep 30").unwrap();
+
+        let destination = config_root.join("hpc-mirroring/post/feed.conf");
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&destination, "already here").unwrap();
+
+        let plan = resolve_move(&config_root, "static_flow/post/feed", None, "hpc-mirroring").unwrap();
+
+        // Without overwrite the move is refused.
+        assert!(move_file(&plan, false).is_err());
+
+        // With overwrite the destination is replaced.
+        move_file(&plan, true).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "sleep 30");
     }
 
     #[test]
