@@ -59,6 +59,16 @@ fn socket_address(host: &str, port: u16) -> String {
     }
 }
 
+/// The AMQP delivery mode implied by the `persistent` option: true (the
+/// default) publishes persistent messages (delivery_mode=2), false
+/// publishes transient messages (delivery_mode=1).
+fn amqp_delivery_mode(options: &serde_json::Value) -> u8 {
+    match options.get("persistent").and_then(|v| v.as_bool()) {
+        Some(false) => 1,
+        _ => 2,
+    }
+}
+
 pub struct Amqp091 {
     broker: Broker,
     connection: Connection,
@@ -480,6 +490,7 @@ impl Moth for Amqp091 {
             log::info!("moth/amqp091 publish 3: body {:?} ", raw_body);
 
             // Python's behavior replaces '*' and '#' in the routing_key (topic).
+            let delivery_mode = amqp_delivery_mode(options);
             let confirmation = self
                 .channel
                 .basic_publish(
@@ -488,7 +499,7 @@ impl Moth for Amqp091 {
                     BasicPublishOptions::default(),
                     raw_body.as_bytes(),
                     BasicProperties::default()
-                        .with_delivery_mode(2) // Persistent
+                        .with_delivery_mode(delivery_mode)
                         .with_content_type(content_type.into())
                         .with_headers(headers),
                 )
@@ -599,7 +610,7 @@ impl Amqp091 {
 
 #[cfg(test)]
 mod tests {
-    use super::{amqp_tls_connector, await_with_timeout};
+    use super::{amqp_delivery_mode, amqp_tls_connector, await_with_timeout};
     use crate::config::tls::TlsRigour;
     use std::time::Duration;
 
@@ -608,6 +619,14 @@ mod tests {
         for rigour in [TlsRigour::Lax, TlsRigour::Normal, TlsRigour::Strict] {
             amqp_tls_connector(rigour).unwrap();
         }
+    }
+
+    #[test]
+    fn amqp_delivery_mode_follows_persistent_option() {
+        // Absent (or true) -> persistent (delivery_mode=2), false -> transient (1).
+        assert_eq!(amqp_delivery_mode(&serde_json::json!({})), 2);
+        assert_eq!(amqp_delivery_mode(&serde_json::json!({"persistent": true})), 2);
+        assert_eq!(amqp_delivery_mode(&serde_json::json!({"persistent": false})), 1);
     }
 
     #[test]

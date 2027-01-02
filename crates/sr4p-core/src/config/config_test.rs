@@ -249,6 +249,16 @@ fn test_base_dir_option_parsing() {
 }
 
 #[test]
+fn test_persistent_option_parsing() {
+    let mut config = Config::default();
+    assert!(config.persistent);
+    config.parse_string("persistent off", "test.conf").unwrap();
+    assert!(!config.persistent);
+    config.parse_string("persistent", "test.conf").unwrap();
+    assert!(config.persistent);
+}
+
+#[test]
 fn test_read_line_declare() {
     let mut config = Config::default();
 

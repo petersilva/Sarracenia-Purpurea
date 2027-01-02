@@ -305,6 +305,10 @@ fn default_block_size() -> u64 {
     1
 }
 
+fn default_persistent() -> bool {
+    true
+}
+
 fn default_log_rotate_count() -> u32 {
     5
 }
@@ -441,6 +445,11 @@ pub struct Config {
     pub block_size: u64,
     pub overwrite: bool,
     pub recursive: bool,
+    /// Whether published messages are persistent: AMQP messages are published
+    /// with delivery_mode=2 (persistent) when true, delivery_mode=1
+    /// (transient) when false.
+    #[serde(default = "default_persistent")]
+    pub persistent: bool,
     pub follow_symlinks: bool,
     pub timeout: std::time::Duration,
     pub sleep: std::time::Duration,
@@ -581,6 +590,7 @@ impl Default for Config {
             block_size: 1,
             overwrite: true,
             recursive: true,
+            persistent: true,
             follow_symlinks: false,
             timeout: std::time::Duration::from_secs(300),
             sleep: std::time::Duration::from_millis(100),
@@ -1601,6 +1611,11 @@ impl Config {
                 "recursive" => {
                     let val_str = v.as_deref().unwrap_or("true");
                     self.recursive = is_true(val_str);
+                    Ok(())
+                }
+                "persistent" => {
+                    let val_str = v.as_deref().unwrap_or("true");
+                    self.persistent = is_true(val_str);
                     Ok(())
                 }
                 "timeCopy" | "time_copy" => {
