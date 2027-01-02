@@ -2579,7 +2579,7 @@ implementation.)
 
 **Home Page:**
 
-<https://metpx.github.io/sarracenia> - Sarracenia: a real-time pub/sub
+<https://petersilva.github.io/Sarracenia-Purpurea> - Sarracenia: a real-time pub/sub
 data sharing management toolkit (python implmentation: metpx-sr3)
 
 [^1]: only implemented in C. ( see
