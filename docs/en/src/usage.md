@@ -116,7 +116,8 @@ the group directories as needed. If the source directory contains component
 directories, its tree layout is preserved. A flat directory of `.conf` files is
 installed under `subscribe/`. Duplicate credentials already present in the
 global `credentials.conf` are copied as comments into the group's credentials
-file. Without `--destination-group`, the default group is used.
+file. Without `--destination-group`, the default group is used. Existing
+config files are not overwritten; pass `--wololo` to replace them.
 
 ```sh
 sr4p add --destination-group hpc_mirroring config/yolo
@@ -129,7 +130,8 @@ instantiated), with no files left in its state directory; running or
 instantiated flows are refused. Group-level `default.inc` and
 `credentials.conf` files are not moved, so review inherited settings after
 changing a config's group. Moving more than one configuration requires
-`--dangerWillRobinson=N`.
+`--dangerWillRobinson=N`. Destination configs are not overwritten; pass
+`--wololo` to replace them.
 
 ```sh
 sr4p move --to-group hpc_mirroring post/t_dd01
@@ -176,7 +178,7 @@ The GUI is unique to Sarracenia Purpurea. Invoke it with:
 
 ```
 
-  sr3rs\_ui
+  sr3rs_ui
 
 ```
 
