@@ -788,6 +788,14 @@ When the **delete** option is set, after a download has completed
 successfully, the subscriber will delete the file at the upstream
 source. Default is false.
 
+#### destfn\_script \<script\> (default:None)
+
+This Sundew compatibility option defines a script to be run when
+everything is ready for the delivery of the product. The script receives
+the sender class instance. The script takes the parent as an argument,
+and for example, any modification to **parent.msg.new_file** will change
+the name of the file written locally.
+
 #### discard \<boolean\> (default: off)
 
 The **discard** option,if set to true, deletes the file once downloaded.
@@ -815,20 +823,12 @@ to decide what to do when no reject or accept clauses matched.
           reject    .*Reg.*
           accept    .*GRIB.*
 
-#### destfn_script \<script\> (default:None)
-
-This Sundew compatibility option defines a script to be run when
-everything is ready for the delivery of the product. The script receives
-the sender class instance. The script takes the parent as an argument,
-and for example, any modification to **parent.msg.new_file** will change
-the name of the file written locally.
-
 #### download \<flag\> (default: True)
 
 used to disable downloading in subscribe and/or sarra component. set
 False by default in shovel or winnow components.
 
-#### dry_run \<flag\> (default: False)
+#### dry\_run \<flag\> (default: False)
 
 Run in simulation mode with respect to file transfers. Still connects to
 a broker and downloads and processes messages, but transfers are
@@ -850,46 +850,6 @@ broker restart. Persistent messages can be published by enabling the
 This *subtopic* option should appear after the *durable* setting in
 files for the setting to apply to a given queue.
 
-#### fileEvents \<event,event,\...\>
-
-A comma separated list of file event types to monitor. Available file
-events: create, delete, link, modify, mkdir, rmdir
-
-There are three ways to use this option:
-
-> 1.  Add events to the current list. Start the event list with a plus
->     sign (+). i.e. fileEvents +create,modify Resulting list: create,
->     delete, link, modify, mkdir, rmdir
->
-> 2.  Remove events from the current list. Prefix with a minus sign (-).
->     i.e. fileEvents -create,modify Resulting list: delete, link,
->     mkdir, rmdir
->
-> 3.  Define your own list of events. i.e. fileEvents create,modify
->     Resulting list: create, modify
->
->     We can also add a single event. i.e. fileEvents create Resulting
->     list: create
-
-The *create*, *modify*, and *delete* events reflect what is expected: a
-file being created, modified, or deleted. If *link* is set, symbolic
-links will be posted as links so that consumers can choose how to
-process them. If it is not set, then no symbolic link events will ever
-be posted.
-
-::: note
-::: title
-Note
-:::
-
-move or rename events result in a special double post pattern, with one
-post as the old name and a field *newname* set, and a second post with
-the new name, and a field *oldname* set. This allows subscribers to
-perform an actual rename, and avoid triggering a download when possible.
-
-FIXME: rename algorithm improved in v3 to avoid use of double post\...
-just
-:::
 
 #### exchange \<name\> (default: default) and exchangeSuffix
 
@@ -906,7 +866,7 @@ When the setting is at it\'s *default* setting, then conventions apply:
 The convention on data pumps is to use the *xpublic* exchange. Users can
 establish private data flow for their own processing.
 
--   exchange xs_username_hoho
+-   exchange xs\_username\_hoho
 -   exchangeSuffix hoho
 
 On sr4p dedicated brokers, users can declare their own exchanges that
@@ -968,6 +928,46 @@ experiments.
 
 This *subtopic* option should appear after the *expire* setting in files
 for the topic bindings to apply to the given queue.
+
+#### fileAgeMin
+
+If files are newer than this setting (default: 0), then ignore them,
+they are too new to post. 0 deactivates the setting.
+
+#### fileSizeMax (size: default 0)
+
+The default value of *fileSizeMax* is 0, meaning there is no limit.
+However one may wish to prevent downloads of very large files in some
+situations. Setting a maximum file size with the *fileSizeMax* option
+can be used to prevent unintentional downloading of large data files.
+
+#### fileEvents \<event,event,\...\>
+
+A comma separated list of file event types to monitor. Available file
+events: create, delete, link, modify, mkdir, rmdir
+
+There are three ways to use this option:
+
+> 1.  Add events to the current list. Start the event list with a plus
+>     sign (+). i.e. fileEvents +create,modify Resulting list: create,
+>     delete, link, modify, mkdir, rmdir
+>
+> 2.  Remove events from the current list. Prefix with a minus sign (-).
+>     i.e. fileEvents -create,modify Resulting list: delete, link,
+>     mkdir, rmdir
+>
+> 3.  Define your own list of events. i.e. fileEvents create,modify
+>     Resulting list: create, modify
+>
+>     We can also add a single event. i.e. fileEvents create Resulting
+>     list: create
+
+The *create*, *modify*, and *delete* events reflect what is expected: a
+file being created, modified, or deleted. If *link* is set, symbolic
+links will be posted as links so that consumers can choose how to
+process them. If it is not set, then no symbolic link events will ever
+be posted.
+
 
 #### filename \<keyword\> (default:None)
 
@@ -1119,6 +1119,37 @@ https URL. Makes use of the *safe* parameter in
 <https://docs.python.org/3/library/urllib.parse.html#urllib.parse.quote>
 Only applicable for the HTTPs transfer driver.
 
+#### identity \<string\>
+
+File notification messages normally include a checksum, posted in the
+*identity* message field. The *identity* option tell the program how to
+calculate the checksum:
+
+    cod,x      - Calculate On Download applying x
+    sha512     - do SHA512 on file content  (default)
+    md5        - do md5sum on file content
+    md5name    - do md5sum checksum on filename 
+    random     - invent a random value for each post.
+    arbitrary  - apply the literal fixed value.
+
+v2 options are a comma separated string. Valid checksum flags are :
+
+-   0 : no checksum\... value in post is a random integer (only for
+    testing/debugging.)
+-   d : do md5sum on file content
+-   n : do md5sum checksum on filename
+-   p : do SHA512 checksum on filename and partstr[^1]
+-   s : do SHA512 on file content (default)
+-   z,a : calculate checksum value using algorithm a and assign after
+    download.
+
+The set of supported identity methods can be extends with user written
+plugins.
+
+More information: [Duplicate
+Suppression](../Explanation/DuplicateSuppression.html)
+
+
 #### include config
 
 include another configuration within this configuration.
@@ -1243,35 +1274,6 @@ which is not accessed for a long (implementation dependent) period will
 be destroyed.
 :::
 
-#### identity \<string\>
-
-File notification messages normally include a checksum, posted in the
-*identity* message field. The *identity* option tell the program how to
-calculate the checksum:
-
-    cod,x      - Calculate On Download applying x
-    sha512     - do SHA512 on file content  (default)
-    md5        - do md5sum on file content
-    md5name    - do md5sum checksum on filename 
-    random     - invent a random value for each post.
-    arbitrary  - apply the literal fixed value.
-
-v2 options are a comma separated string. Valid checksum flags are :
-
--   0 : no checksum\... value in post is a random integer (only for
-    testing/debugging.)
--   d : do md5sum on file content
--   n : do md5sum checksum on filename
--   p : do SHA512 checksum on filename and partstr[^1]
--   s : do SHA512 on file content (default)
--   z,a : calculate checksum value using algorithm a and assign after
-    download.
-
-The set of supported identity methods can be extends with user written
-plugins.
-
-More information: [Duplicate
-Suppression](../Explanation/DuplicateSuppression.html)
 
 #### logEvents ( default: after_accept,after_work,on_housekeeping )
 
@@ -1413,7 +1415,7 @@ is an option for use by sr4p when spawning instances to inform each
 process which instance it is. e.g instance 3 will be spawned with \--no
 3
 
-#### nodupe_basis \<datapath\> (default: path)
+#### nodupe\_basis \<datapath\> (default: path)
 
 A keyword option to identify how files are compared for duplicate
 suppression purposes. Normally, the duplicate suppression uses the
@@ -1427,16 +1429,16 @@ to be considered a duplicate if the checksum matches.
 
 This is implemented as an alias for:
 
-> callback_prepend nodupe.name
+> callback\_prepend nodupe.name
 
 or:
 
-> callback_prepend nodupe.data
+> callback\_prepend nodupe.data
 
 Table below lists the built-in options to set nodupe_basis:
 
   -------------- --------------- -----------------------------------------
-  nodupe_basis   key             path (which files will have keys
+  nodupe\_basis   key             path (which files will have keys
                                  compared.)
 
   path           identity\*      relative path (from message) (DEFAULT)
@@ -1444,12 +1446,12 @@ Table below lists the built-in options to set nodupe_basis:
   name           identity\*      file name (last element of relative
                                  path.)
 
-  data_only      identity\*      not used (all files match). (Sundew
+  data\_only      identity\*      not used (all files match). (Sundew
                                  method.)
 
-  path_only      relative path   relative path
+  path\_only      relative path   relative path
 
-  name_only      file name       file name
+  name\_only      file name       file name
   -------------- --------------- -----------------------------------------
 
 -   If identity is not provided in the message, then mtime and size will
@@ -1481,18 +1483,6 @@ In a Poll:
 :   -   default is 7 hours. should be less than nodupe_ttl to prevent
         re-ingest of duplicate data. (full discussion here:
         <https://github.com/MetPX/sarracenia/issues/904> )
-
-#### fileAgeMin
-
-If files are newer than this setting (default: 0), then ignore them,
-they are too new to post. 0 deactivates the setting.
-
-#### fileSizeMax (size: default 0)
-
-The default value of *fileSizeMax* is 0, meaning there is no limit.
-However one may wish to prevent downloads of very large files in some
-situations. Setting a maximum file size with the *fileSizeMax* option
-can be used to prevent unintentional downloading of large data files.
 
 #### nodupe_ttl \<off999\[smhdw\]\>
 
@@ -1705,7 +1695,7 @@ will result in posting messages to five exchanges named: xwinnow00,
 xwinnow01, xwinnow02, xwinnow03 and xwinnow04, where each exchange will
 receive only one fifth of the total flow.
 
-#### post_format \<name\> (default: v03)
+#### post\_format \<name\> (default: v03)
 
 Sets the message format for posted messages. the currently included
 values are:
@@ -1716,11 +1706,11 @@ values are:
     Meteorological Organization
 
 When provided, this value overrides whatever can be deduced from the
-post_topicPrefix.
+post\_topicPrefix.
 
-#### post_messageAgeMax \<duration\> (default: 0)
+#### post\_messageAgeMax \<duration\> (default: 0)
 
-The post_messageAgeMax (aka **message_ttl**) option is used when
+The post\_messageAgeMax (aka **message_ttl**) option is used when
 publishing a message, as advice to the broker. Brokers discard messages
 which have exceeded their intended lifespan without delivering them. (0
 means no maximum lifespan is given.) When posting to AMQP, this option
@@ -1728,23 +1718,23 @@ sets the *x-message-ttl* property (but the latter is in milliseconds.)
 When posting to MQTT, this option sets the *MessageExpiryInterval*
 property.
 
-#### post_on_start
+#### post\_on\_start
 
 When starting watch, one can either have the program post all the files
-in the directories watched or not. (not implemented in sr4p_cpost)
+in the directories watched or not. 
 
-#### post_topic \<string\> (python only)
+#### post\_topic \<string\> (python only)
 
 Explicitly set a posting topic string, overriding the usual group of
 settings. For sarracenia data pumps, this should never be needed, as the
-use of post_exchange, post_topicPrefix, and relpath normally builds the
+use of post\_exchange, post\_topicPrefix, and relpath normally builds the
 right value for topics for both posting and binding.
 
-#### post_topicPrefix (default: topicPrefix)
+#### post\_topicPrefix (default: topicPrefix)
 
 Prepended to the sub-topic to form a complete topic hierarchy. This
 option applies to publishing. Denotes the version of messages published
-in the sub-topics. (v03 refers to [sr4p_post.7.html](sr4p_post.7.html))
+in the sub-topics. (v03 refers to [sr4p\_post.7.html](sr4p_post.7.html))
 defaults to whatever was received. Suppress using:
 
     post_topicPrefix None
@@ -1875,7 +1865,7 @@ elements should be ignored, counting from the beginning of the path with
 positive numbers, or the end with negative ones. An adjustment of zero
 means to apply realpath to the entire path.
 
-Implemented in C, but not python currently.
+Implemented in C, but not python (sr3), or Rust (sr4p) currently.
 
 #### realpathFilter \<flag\> (Experimental)
 
@@ -1886,7 +1876,7 @@ filters. This is used only during posting.
 This option is being used to study some use cases, and may disappear in
 future.
 
-Implemented in C, but not python currently.
+Implemented in Rust and C, but not python currently.
 
 #### realpathPost \<flag\> (Experimental)
 
@@ -1912,7 +1902,7 @@ its files. If the given path ends with \'/\' it suggests a directory
 path\... If it doesn\'t, the option specifies a file renaming. Often
 used with variable substitutions, to provide dynamic, patterned names.
 
-#### report and report_exchange
+#### report and report\_exchange
 
 NOTE: **NOT IMPLEMENTEDin sr4p, expected to return in future version**
 For each download, by default, an amqp report message is sent back to
@@ -2106,6 +2096,14 @@ the configuration or splitting up the load among several configurations,
 to improve parallelization. If the speed observed is to be considered
 normal for that flow, then set the threshold appropriately.
 
+#### s3\_get\_sr4p\_metadata \<flag\> (default: off) (python only)
+
+When sr4p uploads data to an S3 bucket, it stores metadata (mtime and
+identity) with the Object. This metadata can be retrieved when polling
+an S3 bucket, but it makes polling significantly slower. Enable this
+option if you are polling a bucket where data was originally uploaded by
+sr4p.
+
 #### scheduled_interval,scheduled_hour,scheduled_minute,scheduled_time
 
 When working with scheduled flows, such as polls, one can configure a
@@ -2161,33 +2159,33 @@ and transfer classes have a specific implementation for logLevel.
 Other classes may be hit or miss in terms of implementing the *set*
 semantic.
 
-#### shim_defer_posting_to_exit (EXPERIMENTAL)
+#### shim\_defer\_posting\_to\_exit (EXPERIMENTAL)
 
-> (option specific to libsrshim) Postpones file posting until the
-> process exits. In cases where the same file is repeatedly opened and
-> appended to, this setting can avoid redundant notification messages.
-> (default: False)
+(option specific to libsr4p\_shim) Postpones file posting until the
+process exits. In cases where the same file is repeatedly opened and
+appended to, this setting can avoid redundant notification messages.
+(default: False)
 
-#### shim_post_minterval *interval* (EXPERIMENTAL)
+#### shim\_post\_minterval *interval* (EXPERIMENTAL)
 
-> (option specific to libsrshim) If a file is opened for writing and
-> closed multiple times within the interval, it will only be posted
-> once. When a file is written to many times, particularly in a shell
-> script, it makes for many notification messages, and shell script
-> affects performance. subscribers will not be able to make copies
-> quickly enough in any event, so there is little benefit, in say, 100
-> notification messages of the same file in the same second. It is wise
-> set an upper limit on the frequency of posting a given file. (default:
-> 5s) Note: if a file is still open, or has been closed after its
-> previous post, then during process exit processing it will be posted
-> again, even if the interval is not respected, in order to provide the
-> most accurate final post.
+(option specific to libsr4p\_shim) If a file is opened for writing and
+closed multiple times within the interval, it will only be posted
+once. When a file is written to many times, particularly in a shell
+script, it makes for many notification messages, and shell script
+affects performance. subscribers will not be able to make copies
+quickly enough in any event, so there is little benefit, in say, 100
+notification messages of the same file in the same second. It is wise
+set an upper limit on the frequency of posting a given file. (default:
+5s) Note: if a file is still open, or has been closed after its
+previous post, then during process exit processing it will be posted
+again, even if the interval is not respected, in order to provide the
+most accurate final post.
 
-#### shim_skip_parent_open_files (EXPERIMENTAL)
+#### shim\_skip\_parent\_open\_files (EXPERIMENTAL)
 
-> (option specific to libsrshim) The shim_skip_ppid_open_files option
-> means that a process checks whether the parent process has the same
-> file open, and does not post if that is the case. (default: True)
+(option specific to libsr4p\_shim) The shim\_skip\_parent\_open\_files option
+means that a process checks whether the parent process has the same
+file open, and does not post if that is the case. (default: True)
 
 #### sleep \<time\> (default: 0.1s)
 
@@ -2296,14 +2294,6 @@ It defaults to off because malicious messages can misrepresent data
 origin. To be used only with flows of responsibly curated, trustable
 message flows.
 
-#### s3_get_sr4p_metadata \<flag\> (default: off) (python only)
-
-When sr4p uploads data to an S3 bucket, it stores metadata (mtime and
-identity) with the Object. This metadata can be retrieved when polling
-an S3 bucket, but it makes polling significantly slower. Enable this
-option if you are polling a bucket where data was originally uploaded by
-sr4p.
-
 #### subtopic \<amqp pattern\> (default: #)
 
 Within an exchange\'s postings, the subtopic setting narrows the product
@@ -2374,7 +2364,7 @@ to use existing bindings. One can turn off queue binding as follows:
 
 (False, or off will also work.)
 
-#### sundew_compat_regex_first_match_is_zero (default: off)
+#### sundew\_compat\_regex\_first\_match\_is\_zero (default: off)
 
 When numbering groups in match patterns, Sundew groups start from 0.
 Python regular expressions use the zeroth group to represent the entire
@@ -2384,7 +2374,7 @@ would break compatbility. So here is a switch to use when bridging
 between Sundew, sarra v2 and sr4p. Eventually, this should always be off.
 Examples:
 
--   sundew_compat_regex_first_match_is_zero: True
+-   sundew\_compat\_regex\_first\_match\_is\_zero: True
 -   input url:
     <https://hpfx.collab.science.gc.ca/20231127/WXO-DD/meteocode/que/cmml/TRANSMIT.FPCN71.11.27.1000Z.xml>
 -   accept pattern:
@@ -2394,7 +2384,7 @@ Examples:
 
 in contrast, to get the same result:
 
--   sundew_compat_regex_first_match_is_zero: False
+-   sundew\_compat\_regex\_first\_match\_is\_zero: False
 -   directory setting: /tmp/meteocode/\${3}/\${1}/\${2}
 -   to get the same result.
 
