@@ -305,19 +305,15 @@ for which a binary downloader will be launched.
 Can specify alternate binaries for downloaders to tune for specific
 cases.
 
-+-----------------------------------+--------------------------------+
-| > Option                          | > Defaul value                 |
-+-----------------------------------+--------------------------------+
-| > accelWgetCommand                | > /usr/bin/wget %s -O %d       |
-+-----------------------------------+--------------------------------+
-| > accelScpCommand                 | > /usr/bin/scp %s %d           |
-+-----------------------------------+--------------------------------+
-| > accelCpCommand                  | > /usr/bin/cp %s %d            |
-+-----------------------------------+--------------------------------+
-| > accelFtpgetCommand              | > /usr/bin/ncftpget %s %d      |
-+-----------------------------------+--------------------------------+
-| > accelFtpputCommand              | > /usr/bin/ncftpput %s %d      |
-+-----------------------------------+--------------------------------+
+
+| Option                          | Default Value                |
+| ---                             | ---                          |
+| accelWgetCommand                | /usr/bin/wget %s -O %d       |
+| accelScpCommand                 | /usr/bin/scp %s %d           |
+| accelCpCommand                  | /usr/bin/cp %s %d            |
+| accelFtpgetCommand              | /usr/bin/ncftpget %s %d      |
+| accelFtpputCommand              | /usr/bin/ncftpput %s %d      |
+
 
 use the %s to stand-in for the name of the source file, and %d for the
 file being written. An example setting to override with:
